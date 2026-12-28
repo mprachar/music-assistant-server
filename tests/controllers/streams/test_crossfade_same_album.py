@@ -46,6 +46,7 @@ PLAYLIST_ORIGIN = QueueItemOrigin(
 def _audio(next_item: QueueItem, allow_same_album: bool = False) -> StreamsAudio:
     """Build a StreamsAudio whose queue reports the given (unloaded) next item."""
     mass = MagicMock()
+    mass.streams.plays_original.return_value = False
     mass.player_queues.get.return_value = MagicMock()
     mass.player_queues.get_next_item.return_value = next_item
     mass.config.get_raw_core_config_value.return_value = allow_same_album

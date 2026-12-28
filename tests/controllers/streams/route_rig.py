@@ -600,6 +600,7 @@ class CrossfadeQueueRig:
         mass.create_task.side_effect = lambda coro, **_kwargs: coro.close()
         # no track has been analysed
         mass.streams.audio_analysis.get_audio_analysis = AsyncMock(return_value=None)
+        mass.streams.plays_original.return_value = False
 
         # the real stream of a track with its mixes, and the real mixer
         audio = self.audio = StreamsAudio(cast("Any", mass))

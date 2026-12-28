@@ -213,6 +213,7 @@ class SlotRig:
             verify_event_loop_thread=lambda _what: None,
         )
         mass = MagicMock()
+        mass.streams.plays_original.return_value = False
         mass.get_provider.side_effect = lambda instance, **_kwargs: (
             self.provider if instance == INSTANCE else None
         )

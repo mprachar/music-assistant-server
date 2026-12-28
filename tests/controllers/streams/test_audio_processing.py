@@ -2947,6 +2947,7 @@ async def test_flow_zero_audio_skip_restores_seek_position(
 ) -> None:
     """A zero-audio item keeps its original seek position when its crossfade is skipped."""
     mass = MagicMock()
+    mass.streams.plays_original.return_value = False
     pcm_format = codec_audio_format(ContentType.PCM_S16LE, 8000, 16)
     first_streamdetails = SimpleNamespace(
         audio_format=pcm_format,
@@ -3237,6 +3238,7 @@ def _flow_context(
         that ends the queue.
     """
     mass = MagicMock()
+    mass.streams.plays_original.return_value = False
     queue = SimpleNamespace(
         queue_id="queue-1",
         display_name="Queue",

@@ -31,10 +31,11 @@ from music_assistant.controllers.streams.constants import (
 from music_assistant.helpers.ffmpeg import DOLBY_DIGITAL_CODECS, get_ffmpeg_stream
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Callable, Coroutine, Iterator
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Iterator
     from typing import Any
 
     from music_assistant.controllers.streams.mixed_track import MixedTrack
+    from music_assistant.controllers.streams.original_file import OriginalFile
 
 # The codecs an HLS stream can have.
 HLS_CODECS: Final = (ContentType.FLAC, *DOLBY_DIGITAL_CODECS)
@@ -343,6 +344,10 @@ class HlsStream:
         self._segment_in_hand = realtime
         # the stream it is cut from, for a track that is mixed with its neighbours
         self.mix: MixedTrack | None = None
+        # the file it is copied from, for a track that plays untouched
+        self.original: OriginalFile | None = None
+        # reads the init segment of such a copy, None for a stream that is encoded
+        self.open_init_segment: Callable[[], Awaitable[bytes]] | None = None
         # the first listed segment past the end of the audio, once the audio ended before
         # the declared length, and the frame the audio ended at
         self.audio_end: int | None = None
@@ -357,6 +362,7 @@ class HlsStream:
         self._lock = asyncio.Lock()
         self._silence: tuple[bytes, bytes] | None = None
         self._silence_lock = asyncio.Lock()
+        self._opened_init_segment: bytes | None = None
         # the pacing: the first request for a segment, the segments sent with the moment their
         # allowance lets them go, the segment asked for last and where the player started to
         # play the segments it asks for now
@@ -398,7 +404,11 @@ class HlsStream:
 
     async def init_segment(self) -> bytes:
         """Return the init segment of the stream."""
-        return (await self._encoded_silence())[0]
+        if self.open_init_segment is None:
+            return (await self._encoded_silence())[0]
+        if self._opened_init_segment is None:
+            self._opened_init_segment = await self.open_init_segment()
+        return self._opened_init_segment
 
     def encode_start(self, index: int) -> tuple[int, list[str]]:
         """

@@ -1397,6 +1397,7 @@ async def test_flow_fades_a_realtime_item_that_delivered_its_audio(
     )
     queue_data = SimpleNamespace(session_id="session-1", flow_mode_stream_log=[])
     mass = MagicMock()
+    mass.streams.plays_original.return_value = False
     mass.player_queues.queue_data.return_value = queue_data
     mass.player_queues.load_next_queue_item = AsyncMock(side_effect=[next_item, QueueEmpty])
     mass.player_queues.get.return_value = queue

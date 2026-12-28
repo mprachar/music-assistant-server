@@ -84,6 +84,9 @@ class StreamFeederMixin(_PlayerQueuesBase):
                 # nor is anything prepared for a queue whose playback ended meanwhile
                 if queue_data.session_id is None:
                     return
+                # an item that plays untouched is read from its file, without a buffer
+                if self.mass.streams.plays_original(prepared_item):
+                    return
                 if (streamed_item := self.get_item(queue_id, queue_item_id)) and (
                     holder := self._single_source_slot_holder(streamed_item, prepared_item)
                 ):

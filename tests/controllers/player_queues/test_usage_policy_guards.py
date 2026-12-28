@@ -256,6 +256,7 @@ def _bare_controller(items: list[QueueItem]) -> PlayerQueuesController:
     provider.name = "Limited"
     provider.max_concurrent_streams = 1
     ctrl.mass = MagicMock()
+    ctrl.mass.streams.plays_original.return_value = False
     ctrl.mass.get_provider.side_effect = lambda instance, **_kwargs: (
         provider if instance == LIMITED else None
     )

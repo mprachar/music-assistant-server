@@ -138,6 +138,7 @@ def _handover_controller() -> tuple[
         playback_state=PlaybackState.PLAYING, fake_paused=False, active_source="q1"
     )
     mass = MagicMock()
+    mass.streams.plays_original.return_value = False
     mass.players.wait_for_player_update = MagicMock(side_effect=_already_playing)
     mass.players.get_player = MagicMock(return_value=player)
     mass.players.get_playback_protocol = MagicMock(return_value=player_kinds.gapless_player_queue())
@@ -496,6 +497,7 @@ def _controller_with_next_item() -> tuple[PlayerQueuesController, SimpleNamespac
 
     controller.load_next_queue_item = AsyncMock(side_effect=_load_next)  # type: ignore[method-assign]
     mass = MagicMock()
+    mass.streams.plays_original.return_value = False
     controller.mass = mass
     return controller, next_item, mass
 

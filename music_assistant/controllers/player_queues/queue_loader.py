@@ -562,7 +562,8 @@ class QueueLoaderMixin(_PlayerQueuesBase):
         # when the player requests it. For the current/first track this ensures
         # immediate playback start. For preloaded next tracks we skip this and
         # initialize the buffer when the stream of the track before it nears its end.
-        if is_start:
+        # The audio of an item that plays untouched is never decoded, so it has no buffer.
+        if is_start and not self.mass.streams.plays_original(queue_item):
             await self.mass.streams.audio.get_audio_buffer(
                 queue_item,
                 seek_position_ms=int(seek_position * 1000),

@@ -164,6 +164,7 @@ class _Setup:
             side_effect=lambda userid: User(user_id=userid, username=userid, role=UserRole.USER)
         )
         mass.streams.audio_analysis.start_analysis = AsyncMock()
+        mass.streams.plays_original.return_value = False
         _, group = attach_mock(
             MockProvider("group", instance_id="group", mass=mass),
             "group_g",

@@ -75,6 +75,7 @@ def _player_holds_next_item(mass: MagicMock, received: bool) -> MagicMock:
 def _audio(*, received: bool) -> tuple[StreamsAudio, MagicMock]:
     """Build a StreamsAudio whose queue reports NEXT, and whose player answers for it."""
     mass = MagicMock()
+    mass.streams.plays_original.return_value = False
     mass.player_queues.get.return_value = MagicMock()
     mass.player_queues.get_next_item.return_value = NEXT
     mass.config.get_raw_core_config_value.return_value = False

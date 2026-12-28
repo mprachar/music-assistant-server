@@ -182,6 +182,7 @@ def two_track_flow_audio(
         overlay_source=None,
     )
     mass = MagicMock()
+    mass.streams.plays_original.return_value = False
     mass.player_queues.queue_data.return_value = SimpleNamespace(
         session_id="session-1", flow_mode_stream_log=[]
     )
