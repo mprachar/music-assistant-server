@@ -20,6 +20,7 @@ from music_assistant_models.enums import (
 from music_assistant.constants import (
     CONF_CROSSFADE_DURATION,
     CONF_CROSSFADE_MODE,
+    CONF_RADIO_TRANSITIONS,
     CONF_VALUE_DISABLED,
     CONF_VALUE_ENABLED,
     CONF_VALUE_GLOBAL,
@@ -228,6 +229,7 @@ def test_config_entries_fine_tuning_is_advanced() -> None:
         CONF_SMART_SHUFFLE_SONG_RECENCY,
         CONF_SMART_SHUFFLE_ARTIST_RECENCY,
         CONF_SMART_SHUFFLE_DUPLICATE_GAP,
+        CONF_RADIO_TRANSITIONS,
         CONF_PAUSE_TIMEOUT,
     }
     queue = queue_config_entries(mass)
@@ -263,6 +265,16 @@ def test_queue_config_smart_crossfade_unavailable() -> None:
         opt for opt in queue_crossfade.options if opt.value == CrossfadeMode.SMART_CROSSFADE.value
     )
     assert smart.disabled is True
+
+
+def test_radio_transitions_is_a_global_advanced_switch_that_is_off() -> None:
+    """There is one switch for all queues, and it can be reached without smart fades."""
+    mass = _mass(similar_tracks=True, smart_fades=False)
+    entry = _by_key(core_config_entries(mass))[CONF_RADIO_TRANSITIONS]
+    assert entry.default_value is False
+    assert entry.advanced is True
+    assert entry.depends_on is None
+    assert CONF_RADIO_TRANSITIONS not in _by_key(queue_config_entries(mass))
 
 
 def test_queue_config_smart_crossfade_available() -> None:

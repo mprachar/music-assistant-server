@@ -598,6 +598,7 @@ class CrossfadeQueueRig:
         mass.players.get_output_protocol.return_value = self.player
         mass.config.get_raw_core_config_value.return_value = WINDOW
         mass.create_task.side_effect = lambda coro, **_kwargs: coro.close()
+        mass.streams.radio_transitions = False
         # no track has been analysed
         mass.streams.audio_analysis.get_audio_analysis = AsyncMock(return_value=None)
 

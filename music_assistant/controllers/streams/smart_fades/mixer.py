@@ -11,6 +11,10 @@ from typing import TYPE_CHECKING, cast
 from music_assistant_models.enums import CrossfadeMode
 
 from music_assistant.controllers.streams.audio_analysis import SMART_FADES_ANALYSIS_DOMAIN
+from music_assistant.controllers.streams.audio_buffer import (
+    AudioBufferDiscarded,
+    AudioBufferEOF,
+)
 from music_assistant.controllers.streams.smart_fades.fades import (
     SmartCrossFade,
     SmartFade,
@@ -19,6 +23,12 @@ from music_assistant.controllers.streams.smart_fades.fades import (
     VoiceOverFade,
 )
 from music_assistant.controllers.streams.smart_fades.helpers import detect_effective_audio_end
+from music_assistant.controllers.streams.smart_fades.radio_transition import (
+    OPENING_HEARD_SECONDS,
+    Opening,
+    RadioTransition,
+    find_opening,
+)
 from music_assistant.controllers.streams.smart_fades.vocal import (
     PROTECTIVE_VOCAL_CONFIG,
     VocalMask,
@@ -32,6 +42,7 @@ if TYPE_CHECKING:
     from music_assistant_models.media_items import AudioFormat
     from music_assistant_models.streamdetails import StreamDetails
 
+    from music_assistant.controllers.streams.audio_buffer import AudioBuffer
     from music_assistant.controllers.streams.controller import StreamsController
 
 # marks the end of the mix stream on the pump queue (a chunk is always bytes)
@@ -55,6 +66,9 @@ class SmartFadesMixer:
         mode: CrossfadeMode,
         fade_out_data: bytes,
         fade_in_bytes_len: int,
+        radio_transition: bool = False,
+        fade_out_heard_level: float | None = None,
+        fade_in_playback_speed: float = 1.0,
     ) -> SmartFade:
         """
         Pick the SmartFade implementation, prime its filters, and return it.
@@ -71,6 +85,12 @@ class SmartFadesMixer:
         :param mode: Smart fades mode (SMART_CROSSFADE, STANDARD_CROSSFADE or VOICE_OVER).
         :param fade_out_data: PCM buffer of the outgoing track's tail.
         :param fade_in_bytes_len: Expected length in bytes of the fade-in input.
+        :param radio_transition: Whether SMART_CROSSFADE waits for the ending of the outgoing
+            track instead of planning a blend.
+        :param fade_out_heard_level: Usual level in dB of the outgoing track, measured while it
+            played; only a radio transition uses it, for a track without a usable analysis.
+        :param fade_in_playback_speed: Speed the incoming track is played at. Its analysis and
+            its buffered audio are at normal speed.
         """
         if mode == CrossfadeMode.VOICE_OVER:
             # a declared transition: played as declared, never planned or degraded
@@ -83,10 +103,21 @@ class SmartFadesMixer:
                 voice_over.timing_info.crossfade_duration,
             )
             return voice_over
-        # degradation chain: smart-crossfade → standard; richer modes prepend their builder
+        # degradation chain: smart-crossfade or radio transition → standard; richer modes prepend
+        # their builder
         smart_fade: SmartFade | None = None
         fade_out_analysis: AudioAnalysisData | None = None
-        if mode == CrossfadeMode.SMART_CROSSFADE:
+        if mode == CrossfadeMode.SMART_CROSSFADE and radio_transition:
+            smart_fade, fade_out_analysis = await self._build_radio_transition(
+                fade_in_streamdetails=fade_in_streamdetails,
+                fade_out_streamdetails=fade_out_streamdetails,
+                fade_out_data=fade_out_data,
+                fade_out_heard_level=fade_out_heard_level,
+                fade_in_bytes_len=fade_in_bytes_len,
+                fade_in_playback_speed=fade_in_playback_speed,
+                pcm_format=pcm_format,
+            )
+        elif mode == CrossfadeMode.SMART_CROSSFADE:
             smart_fade, fade_out_analysis = await self._build_smart_crossfade(
                 fade_in_streamdetails=fade_in_streamdetails,
                 fade_out_streamdetails=fade_out_streamdetails,
@@ -263,6 +294,71 @@ class SmartFadesMixer:
             )
             return None, fade_out_analysis
         return smart_fade, fade_out_analysis
+
+    async def _build_radio_transition(
+        self,
+        fade_in_streamdetails: StreamDetails,
+        fade_out_streamdetails: StreamDetails,
+        fade_out_data: bytes,
+        fade_out_heard_level: float | None,
+        fade_in_bytes_len: int,
+        fade_in_playback_speed: float,
+        pcm_format: AudioFormat,
+    ) -> tuple[SmartFade | None, AudioAnalysisData | None]:
+        """
+        Attempt to build a RadioTransition and retain outgoing analysis for fallback.
+
+        Returns the built fade (or ``None`` when fallback is needed) together
+        with the outgoing analysis row, when available.
+        """
+        fade_out_analysis: AudioAnalysisData | None = None
+        try:
+            fade_out_analysis, fade_in_analysis = await self._load_analyses(
+                fade_out_streamdetails, fade_in_streamdetails
+            )
+            opening = await self._find_opening(fade_in_streamdetails, fade_in_analysis, pcm_format)
+            smart_fade = RadioTransition(
+                self.logger,
+                fade_out_data,
+                fade_out_analysis,
+                fade_out_heard_level,
+                Opening(
+                    opening.silence / fade_in_playback_speed,
+                    opening.duration / fade_in_playback_speed,
+                ),
+            )
+            await asyncio.to_thread(
+                smart_fade.build, len(fade_out_data), fade_in_bytes_len, pcm_format
+            )
+        except SmartFadeNotApplicable as e:
+            self.logger.debug("Radio transition not applicable: %s - using standard crossfade", e)
+            return None, fade_out_analysis
+        except Exception as e:  # noqa: BLE001 - falls back to a standard crossfade
+            self.logger.warning(
+                "Radio transition build failed: %s, falling back to standard crossfade", e
+            )
+            return None, fade_out_analysis
+        return smart_fade, fade_out_analysis
+
+    async def _find_opening(
+        self,
+        streamdetails: StreamDetails,
+        analysis: AudioAnalysisData | None,
+        pcm_format: AudioFormat,
+    ) -> Opening:
+        """Return how a track starts, from its analysis and the audio that is buffered already."""
+        if streamdetails.seek_position:
+            return Opening()
+        audio_buffer = cast("AudioBuffer | None", streamdetails.buffer)
+        chunks: list[bytes] = []
+        if audio_buffer and not audio_buffer.first_buffered_chunk:
+            # never more than what is there, so the transition does not wait for it
+            seconds = min(audio_buffer.seconds_available, OPENING_HEARD_SECONDS)
+            with suppress(AudioBufferDiscarded, AudioBufferEOF):
+                for index in range(seconds):
+                    chunks.append(await audio_buffer.read_chunk_for_analysis(index))
+        source_format = audio_buffer.pcm_format if audio_buffer else pcm_format
+        return await asyncio.to_thread(find_opening, chunks, source_format, analysis)
 
     async def _load_analyses(
         self,

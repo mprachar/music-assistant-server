@@ -40,6 +40,10 @@
       "label": "Standard crossfade duration (seconds)",
       "description": "How long the standard crossfade overlaps the end of one track with the start of the next."
     },
+    "radio_transitions": {
+      "label": "Radio-style transitions",
+      "description": "Smart crossfade lets each track play to its ending and then starts the next one right away, instead of planning a beatmatched blend. It uses the audio analysis of a track, or the loudness measured while the track played when there is none, so it also works without the smart fades analysis provider. It needs a larger audio buffer (balanced or higher)."
+    },
     "crossfade_mode": {
       "label": "Crossfade mode",
       "description": "Crossfade overlaps the end of each track with the start of the next, so playback flows without gaps or abrupt cuts. Choose the type of crossfade here; turn crossfade on or off from the player controls. A player crossfades with the \"Continuous stream\" playback method, and with \"Track by track, queued on the player\" where the player supports it.\n\nSmart crossfade picks a transition that suits each pair of tracks, such as a beatmatched blend or a long fade over a quiet ending. It needs the smart fades analysis provider on a capable system and falls back to standard when unavailable.",
@@ -52,7 +56,7 @@
         "global": "Follow the default for all players."
       },
       "disabled_reasons": {
-        "smart_crossfade": "Not available on this server: smart crossfade needs the smart fades analysis provider and a larger audio buffer (balanced or higher)."
+        "smart_crossfade": "Not available on this server: smart crossfade needs a larger audio buffer (balanced or higher), and the smart fades analysis provider unless radio-style transitions are turned on."
       }
     },
     "smart_shuffle_enabled": {

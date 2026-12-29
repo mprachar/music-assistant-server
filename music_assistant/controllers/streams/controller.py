@@ -57,6 +57,7 @@ from music_assistant.constants import (
     CONF_ENTRY_VOLUME_NORMALIZATION_TARGET,
     CONF_LOG_LEVEL,
     CONF_PUBLISH_IP,
+    CONF_RADIO_TRANSITIONS,
     CONF_VALUE_AUTO,
     CONF_VOLUME_NORMALIZATION_FIXED_GAIN_RADIO,
     CONF_VOLUME_NORMALIZATION_FIXED_GAIN_TRACKS,
@@ -422,15 +423,24 @@ class StreamsController(CoreController):
         Return whether smart crossfade can be used on this server.
 
         Requires a large-enough audio buffer (at least balanced) and a loaded
-        smart fades audio analysis provider.
+        smart fades audio analysis provider. Radio transitions do without the provider.
         """
         buffer_size = BufferSize(
             self.mass.config.get_raw_core_config_value(
                 self.domain, CONF_BUFFER_SIZE, CONF_BUFFER_SIZE_DEFAULT
             )
         )
-        return (
-            buffer_size != BufferSize.MINIMAL and self.audio_analysis.smart_fades_provider_available
+        return buffer_size != BufferSize.MINIMAL and (
+            self.audio_analysis.smart_fades_provider_available or self.radio_transitions
+        )
+
+    @property
+    def radio_transitions(self) -> bool:
+        """Return whether smart crossfade waits for the ending of a track instead of blending."""
+        return bool(
+            self.mass.config.get_raw_core_config_value(
+                "player_queues", CONF_RADIO_TRANSITIONS, False
+            )
         )
 
     def get_crossfade_mode(self, queue: PlayerQueue) -> CrossfadeMode:
@@ -490,8 +500,18 @@ class StreamsController(CoreController):
             buffer.source_duration_exact = True
 
     def is_smart_fades_active(self, queue: PlayerQueue) -> bool:
-        """Return whether the queue's effective crossfade mode is smart crossfade."""
-        return self.get_crossfade_mode(queue) == CrossfadeMode.SMART_CROSSFADE
+        """
+        Return whether the queue plays smart crossfades with the smart fades analysis.
+
+        Smart shuffle orders tracks by that analysis, so radio transitions on a server without
+        the analysis provider do not count.
+
+        :param queue: The queue to check.
+        """
+        return (
+            self.audio_analysis.smart_fades_provider_available
+            and self.get_crossfade_mode(queue) == CrossfadeMode.SMART_CROSSFADE
+        )
 
     def set_boundary_mix_required(self, queue_id: str, owner: str, required: bool) -> None:
         """

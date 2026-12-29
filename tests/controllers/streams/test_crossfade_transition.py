@@ -27,9 +27,12 @@ from tests.controllers.streams.transition_rig import (
     TEST_PCM_FORMAT,
     flow_queue_item,
     install_flow_item_streams,
+    install_item_streams,
     install_lossless_mixer,
+    open_item_stream,
     reported_crossfade_modes,
     two_track_flow_audio,
+    voice_over_item_audio,
 )
 
 if TYPE_CHECKING:
@@ -792,3 +795,52 @@ async def test_flow_fades_out_over_exactly_the_window(
     assert len(build.await_args.kwargs["fade_out_data"]) == window
     assert build.await_args.kwargs["fade_out_data"] == first_audio[-window:]
     assert bytes(output) == first_audio + second_audio
+
+
+@pytest.mark.parametrize("radio_transitions", [True, False])
+async def test_flow_measures_the_usual_level_for_radio_transitions(
+    monkeypatch: pytest.MonkeyPatch, radio_transitions: bool
+) -> None:
+    """The flow stream hands the mixer the level it heard, and measures nothing when it is off."""
+    first, second = flow_queue_item("item-1", "One", 60), flow_queue_item("item-2", "Two", 60)
+    audio, queue, mass = two_track_flow_audio(
+        monkeypatch,
+        next_item=second,
+        load_next=[second, QueueEmpty],
+        crossfade_mode=CrossfadeMode.SMART_CROSSFADE,
+    )
+    mass.streams.radio_transitions = radio_transitions
+    install_flow_item_streams(monkeypatch, audio, {"item-1": 60, "item-2": 60})
+
+    await _drain(
+        audio.get_queue_flow_stream(
+            cast("Any", queue), cast("Any", first), TEST_PCM_FORMAT, session_id="session-1"
+        )
+    )
+
+    build = cast("AsyncMock", audio.smart_fades_mixer.build)
+    assert build.await_args is not None
+    assert build.await_args.kwargs["radio_transition"] is radio_transitions
+    # the rig plays samples of 0x2010
+    expected = pytest.approx(-12.0, abs=0.5) if radio_transitions else None
+    assert build.await_args.kwargs["fade_out_heard_level"] == expected
+
+
+@pytest.mark.parametrize("radio_transitions", [True, False])
+async def test_item_stream_measures_the_usual_level_for_radio_transitions(
+    monkeypatch: pytest.MonkeyPatch, radio_transitions: bool
+) -> None:
+    """The stream of a single item does the same."""
+    first, second = flow_queue_item("item-1", "One", 60), flow_queue_item("item-2", "Two", 60)
+    audio, mass = voice_over_item_audio(monkeypatch, next_item=second, load_next=[second])
+    mass.streams.radio_transitions = radio_transitions
+    install_item_streams(monkeypatch, audio)
+
+    await _drain(open_item_stream(audio, first, CrossfadeMode.SMART_CROSSFADE))
+
+    build = cast("AsyncMock", audio.smart_fades_mixer.build)
+    assert build.await_args is not None
+    assert build.await_args.kwargs["radio_transition"] is radio_transitions
+    # the rig plays samples of 0x1010
+    expected = pytest.approx(-18.0, abs=0.5) if radio_transitions else None
+    assert build.await_args.kwargs["fade_out_heard_level"] == expected

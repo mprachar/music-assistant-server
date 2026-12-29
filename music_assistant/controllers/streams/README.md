@@ -670,17 +670,40 @@ A provider can report what plays in a live source or on a radio station with `Au
 
 Smart fades mix the outgoing track's held-back tail (up to 45 seconds) with the incoming track's head in one ffmpeg process, in both flow mode (continuous stream) and per-item mode (gapless playback). A source that hands its audio over just-in-time (`StreamDetails.is_realtime`) holds that tail back out of what it banks ahead of playback, and the head start of the player comes out of the same bank: at the first track changes of a session on such a source there is less than the fade window left to hold back, or nothing, and the fade is shorter or left out. A player that reads far ahead of play time leaves the source room for that tail by reading ahead of it a little at first (the Sendspin provider does). `SmartFadesMixer.build()` picks the fade for each boundary from the crossfade mode:
 
-- `SMART_CROSSFADE`: `SmartCrossFade` plans the transition with `SmartCrossFadePlanner` and renders it with `TransitionRenderer`
+- `SMART_CROSSFADE`: `SmartCrossFade` plans the transition with `SmartCrossFadePlanner` and renders it with `TransitionRenderer`. With the global `radio_transitions` setting on, `RadioTransition` takes its place (see [Radio Transitions](#radio-transitions))
 - `STANDARD_CROSSFADE`: `StandardCrossFade`, a fixed-length overlap after stripping trailing silence
 - `VOICE_OVER`: `VoiceOverFade`, a declared transition that plays as declared and is never planned
 
-The crossfade mode of a queue comes from `StreamsController.get_crossfade_mode()`: disabled while crossfade is off for the queue, else the queue's own `crossfade_mode` setting or the global one it follows. It only returns smart crossfade while the server can use it (`smart_fades_available`: the smart fades analysis provider is loaded and the audio buffer is larger than minimal); until then a stored smart mode plays as the standard crossfade. The mode is read again for every item, so a change needs no new session. The flow stream reads it when it starts an item and fades into that item in the new mode, with the tail it held back under the old one (none when crossfade was off, so that fade is left out). The stream of a single item reads it when the item is requested and fades out of that item in that mode, so a change made while a track plays leaves the fade out of that track as it was. Saving a queue's own mode restarts the playback of that queue.
+The crossfade mode of a queue comes from `StreamsController.get_crossfade_mode()`: disabled while crossfade is off for the queue, else the queue's own `crossfade_mode` setting or the global one it follows. It only returns smart crossfade while the server can use it (`smart_fades_available`: the audio buffer is larger than minimal, and the smart fades analysis provider is loaded or `radio_transitions` is on); until then a stored smart mode plays as the standard crossfade. The mode is read again for every item, so a change needs no new session. The flow stream reads it when it starts an item and fades into that item in the new mode, with the tail it held back under the old one (none when crossfade was off, so that fade is left out). The stream of a single item reads it when the item is requested and fades out of that item in that mode, so a change made while a track plays leaves the fade out of that track as it was. Saving a queue's own mode restarts the playback of that queue.
 
 An item that declares a tail overlap (`StreamDetails.tail_overlap`) plays it as `VOICE_OVER` into the item it was planned against, whatever the queue's crossfade setting: on the flow stream, and per item on a player that plays gapless and gets its next item ahead of time, where the incoming item's request takes the smart fade stream to pick the mix up. A plugin about to queue such items asks for the queue's boundaries to be mixed with `set_boundary_mix_required`, so that a flow stream blends its items from its start. That leaves the playback method alone: a player that does not mix item boundaries plays such an item whole, without the overlap.
 
 A smart crossfade falls back to the standard crossfade when a track has no analysis row with BPM and beats, when the held-back tail falls silent within its first 8 seconds, when no candidate fits, or when the build fails. If the planned cue leaves no complete sample to mix in the buffered head, the renderer also requests this fallback before playback of the transition starts.
 
 Snapping the measured exit back to a downbeat can leave less than 8 seconds even though the measured exit has enough room. In that case the planner keeps the measured exit and accepts only a cut or a short segue. The overlap must be at most 8 seconds, with some quiet material and at least one track carrying the handover. The cue can skip at most one beat of the intro or the audible ending. Vocal and kick data must be reliable and free of detected clashes. Words must stay clear of the trims and the quietest third of each fade. A segue gets at most two outgoing bars, fades both sides and overlaps at most half a second of outgoing vocals. The mixer uses the standard crossfade if any check fails.
+
+### Radio Transitions
+
+With the `radio_transitions` setting on, smart crossfade lets a track play to its ending and then starts the next one, without beatmatching. `RadioTransition` measures the outgoing track's held-back tail against the track's usual level. It needs no BPM or beats, so it also works without the analysis provider. Each thing it has to know comes from the best source there is, and it never waits for one:
+
+| Needed | First | Without it | Without that |
+|---|---|---|---|
+| Usual level of the outgoing track | 60th percentile of its stored `rms_energy` | `LevelMeter`, which measured the track while it played | standard crossfade (less than 5 seconds were heard) |
+| Start of the incoming track | its buffered audio, measured against its stored analysis | its buffered audio alone, or its stored analysis alone | plays from its first sample |
+| Last sung word | stored `vocal_activity` | not waited for | |
+
+A silent tail and any error end in the standard crossfade too. The meter only runs while the setting is on.
+
+- The incoming track starts, at its own level, where the outgoing one last drops 9 dB below its usual level. The outgoing track fades out under it in at most 2.5 seconds. A quiet intro does not bring it in earlier.
+- Silence at the start of the incoming track is skipped. An opening that is close to silent after an ending that stops plays under that ending, which stays at full level, until the incoming track gets within 20 dB of its usual level, for at most 10 seconds.
+- A quiet ending plays on until at most 8 seconds of it are left, or until it is 25 dB down.
+- A short recorded fade-out, 30 dB down within 10 seconds of the drop, is held up against its own fade until then, so its last words are heard. It rises by 1.8 dB per second to at most 16 dB.
+- A longer ending that only gets quieter hands over 2 seconds after the drop. One that comes back, such as a false ending, does not.
+- A last chord that only rings out hands over up to 1 second sooner.
+- When the music stops within a second and the stored analysis hears singing at the handover, the incoming track waits for that word to end, for at most 1 second.
+- A last hit that stands alone in a quiet ending, such as a closing gong, rings for 3.5 to 6 seconds first. The ending rises slowly towards it, by at most 8 dB.
+
+Every rise is planned from the measured peaks, which stay under -1 dBFS, and under -8 dBFS while the next track plays over a held-up fade-out. Nothing is compressed or limited.
 
 ### Planner Pipeline
 

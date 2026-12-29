@@ -31,6 +31,7 @@ from music_assistant_models.enums import (
 from music_assistant.constants import (
     CONF_CROSSFADE_MODE,
     CONF_ENTRY_CROSSFADE_DURATION,
+    CONF_RADIO_TRANSITIONS,
     CONF_VALUE_DISABLED,
     CONF_VALUE_ENABLED,
     CONF_VALUE_GLOBAL,
@@ -440,6 +441,16 @@ def _crossfade_entries(mass: MusicAssistant, *, per_queue: bool) -> list[ConfigE
     if not per_queue:
         # a numeric range can't carry a "global" option, so the duration is global-only
         entries.append(CONF_ENTRY_CROSSFADE_DURATION)
+        # no depends_on: this switch makes smart crossfade available without the analysis provider
+        entries.append(
+            ConfigEntry(
+                key=CONF_RADIO_TRANSITIONS,
+                type=ConfigEntryType.BOOLEAN,
+                default_value=False,
+                category=CATEGORY_CROSSFADE,
+                advanced=True,
+            )
+        )
     return entries
 
 

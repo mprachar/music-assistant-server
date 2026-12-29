@@ -769,7 +769,7 @@ the next episode/book → appended `QueueItem`s.
 
 ## Smart Shuffle and Smart Fades Ordering
 
-When Smart crossfade is active, Smart Shuffle uses the analysis Smart Fades already has to improve
+When Smart crossfade is active and the smart fades analysis provider is loaded, Smart Shuffle uses the analysis Smart Fades already has to improve
 the order of upcoming tracks. There is no separate setting for it. Recency stays in charge and no
 new tracks are selected.
 
@@ -1042,6 +1042,7 @@ the global value.
 | `crossfade_enabled` | global | off | `controller.py`, for a queue without a pinned override |
 | `crossfade_mode` | global and per queue | smart crossfade when available, else standard | the Streams Controller |
 | `crossfade_duration` | global | 8 seconds (3-15) | the Streams Controller, for a standard crossfade |
+| `radio_transitions` | global | off | the Streams Controller, for a smart crossfade |
 | `volume_normalization` | global and per queue | on | the Streams Controller |
 | `pause_timeout` | global | 30 seconds (30-240) | `controller.py`, the pause watcher |
 
