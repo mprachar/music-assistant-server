@@ -19,6 +19,7 @@ from music_assistant_models.player_queue import PlayerQueue
 
 from music_assistant.controllers.player_queues.state import PlayerQueueData
 from music_assistant.controllers.streams import audio as audio_module
+from music_assistant.controllers.streams.item_gain import ItemGain
 from music_assistant.controllers.streams.smart_fades.fades import StandardCrossFade
 from tests.common import bare_queue_controller
 from tests.controllers.streams.transition_rig import (
@@ -822,8 +823,43 @@ async def test_flow_measures_the_usual_level_for_radio_transitions(
     assert build.await_args is not None
     assert build.await_args.kwargs["radio_transition"] is radio_transitions
     # the rig plays samples of 0x2010
-    expected = pytest.approx(-12.0, abs=0.5) if radio_transitions else None
-    assert build.await_args.kwargs["fade_out_heard_level"] == expected
+    heard = build.await_args.kwargs["fade_out_heard"]
+    assert (heard is not None) is radio_transitions
+    if heard:
+        assert heard.rms_energy == pytest.approx([8208 / 32768] * 1800, abs=0.001)
+
+
+async def test_flow_leaves_the_playback_gain_out_of_what_it_heard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The slow correction of a wrong start gain is not taken for a louder part of the track."""
+    first, second = flow_queue_item("item-1", "One", 60), flow_queue_item("item-2", "Two", 60)
+    audio, queue, mass = two_track_flow_audio(
+        monkeypatch,
+        next_item=second,
+        load_next=[second, QueueEmpty],
+        crossfade_mode=CrossfadeMode.SMART_CROSSFADE,
+    )
+    mass.streams.radio_transitions = True
+    install_flow_item_streams(monkeypatch, audio, {"item-1": 60, "item-2": 60})
+    gain = ItemGain(-20.0)
+    gain.mark_served(9)
+    assert gain.correct(0.0)
+    monkeypatch.setattr(audio.item_gains, "get", lambda _: gain)
+
+    await _drain(
+        audio.get_queue_flow_stream(
+            cast("Any", queue), cast("Any", first), TEST_PCM_FORMAT, session_id="session-1"
+        )
+    )
+
+    build = cast("AsyncMock", audio.smart_fades_mixer.build)
+    assert build.await_args is not None
+    curve = build.await_args.kwargs["fade_out_heard"].rms_energy
+    # the rig plays the same samples throughout, so without the gain the start was 20 dB louder
+    assert curve[0] == pytest.approx(10 * 8208 / 32768, rel=0.01)
+    # 50 seconds later the gain has moved by 10 dB
+    assert curve[-1] == pytest.approx(curve[0] * 10 ** (-10 / 20), rel=0.02)
 
 
 @pytest.mark.parametrize("radio_transitions", [True, False])
@@ -842,5 +878,7 @@ async def test_item_stream_measures_the_usual_level_for_radio_transitions(
     assert build.await_args is not None
     assert build.await_args.kwargs["radio_transition"] is radio_transitions
     # the rig plays samples of 0x1010
-    expected = pytest.approx(-18.0, abs=0.5) if radio_transitions else None
-    assert build.await_args.kwargs["fade_out_heard_level"] == expected
+    heard = build.await_args.kwargs["fade_out_heard"]
+    assert (heard is not None) is radio_transitions
+    if heard:
+        assert heard.rms_energy == pytest.approx([4112 / 32768] * 1800, abs=0.001)

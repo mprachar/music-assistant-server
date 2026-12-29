@@ -67,7 +67,7 @@ class SmartFadesMixer:
         fade_out_data: bytes,
         fade_in_bytes_len: int,
         radio_transition: bool = False,
-        fade_out_heard_level: float | None = None,
+        fade_out_heard: AudioAnalysisData | None = None,
         fade_in_playback_speed: float = 1.0,
     ) -> SmartFade:
         """
@@ -87,8 +87,8 @@ class SmartFadesMixer:
         :param fade_in_bytes_len: Expected length in bytes of the fade-in input.
         :param radio_transition: Whether SMART_CROSSFADE waits for the ending of the outgoing
             track instead of planning a blend.
-        :param fade_out_heard_level: Usual level in dB of the outgoing track, measured while it
-            played; only a radio transition uses it, for a track without a usable analysis.
+        :param fade_out_heard: Loudness curve of the outgoing track, measured while it played;
+            only a radio transition uses it, for a track without a usable analysis.
         :param fade_in_playback_speed: Speed the incoming track is played at. Its analysis and
             its buffered audio are at normal speed.
         """
@@ -112,7 +112,7 @@ class SmartFadesMixer:
                 fade_in_streamdetails=fade_in_streamdetails,
                 fade_out_streamdetails=fade_out_streamdetails,
                 fade_out_data=fade_out_data,
-                fade_out_heard_level=fade_out_heard_level,
+                fade_out_heard=fade_out_heard,
                 fade_in_bytes_len=fade_in_bytes_len,
                 fade_in_playback_speed=fade_in_playback_speed,
                 pcm_format=pcm_format,
@@ -300,7 +300,7 @@ class SmartFadesMixer:
         fade_in_streamdetails: StreamDetails,
         fade_out_streamdetails: StreamDetails,
         fade_out_data: bytes,
-        fade_out_heard_level: float | None,
+        fade_out_heard: AudioAnalysisData | None,
         fade_in_bytes_len: int,
         fade_in_playback_speed: float,
         pcm_format: AudioFormat,
@@ -321,7 +321,7 @@ class SmartFadesMixer:
                 self.logger,
                 fade_out_data,
                 fade_out_analysis,
-                fade_out_heard_level,
+                fade_out_heard,
                 Opening(
                     opening.silence / fade_in_playback_speed,
                     opening.duration / fade_in_playback_speed,

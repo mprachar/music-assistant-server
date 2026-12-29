@@ -41,6 +41,8 @@ PCM_FORMAT = AudioFormat(
 # 10 seconds of a steady level
 LOUD_TAIL = np.full(10 * RATE * 2, 0.1, np.float32).tobytes()
 
+STEADY = AudioAnalysisData(duration=TRACK_SECONDS, rms_energy=[0.1] * 1800)
+
 # points of a level curve: (seconds, dB), joined by straight lines
 type Levels = list[tuple[float, float]]
 
@@ -90,18 +92,18 @@ def test_next_track_waits_for_a_short_echo(echo_seconds: float, delay: float) ->
     """The echo of a short last hit is over before the next track, a longer one plays under it."""
     # 8 dB down at once, then 20 dB down when the echo is over
     echo: Levels = [(177.02, -18), (177.02 + echo_seconds, -30), (178.5, -60), (180, -90)]
-    tail, usual = _track([(0, -10), (177, -10), *echo])
+    tail, heard = _track([(0, -10), (177, -10), *echo])
 
-    start = TRACK_SECONDS - TAIL_SECONDS + _plan(tail, usual).start
+    start = TRACK_SECONDS - TAIL_SECONDS + _plan(tail, heard).start
 
     assert start == pytest.approx(177.05 + delay, abs=0.12)
 
 
 def test_last_hit_is_raised_and_rings_out() -> None:
     """The next track waits for a last hit, which is raised without clipping."""
-    tail, usual = _track(LAST_HIT)
+    tail, heard = _track(LAST_HIT)
 
-    handover = _plan(tail, usual)
+    handover = _plan(tail, heard)
 
     hit = 168.0 - (TRACK_SECONDS - TAIL_SECONDS)
     assert 3.4 <= handover.start - hit <= 6.1
@@ -173,13 +175,13 @@ def test_short_fade_out_is_held_up() -> None:
 )
 def test_held_up_ending_stays_under_its_peak_limits(click_at: float, limited: bool) -> None:
     """A click in one channel limits the lift until the fade is over, a later one does not."""
-    tail, usual = _track([(0, -2), (150, -2), (180, -92)])
+    tail, heard = _track([(0, -2), (150, -2), (180, -92)])
     samples = np.frombuffer(tail, "<f4").reshape(-1, 2).copy()
-    free = _plan(tail, usual)
+    free = _plan(tail, heard)
     assert free.lift is not None
     samples[int((free.start + click_at) * RATE), 0] = 0.17
 
-    handover = _plan(samples.tobytes(), usual)
+    handover = _plan(samples.tobytes(), heard)
 
     lift = handover.lift
     assert lift is not None
@@ -241,20 +243,39 @@ def test_usual_level_needs_enough_of_the_track() -> None:
 
     for _ in range(4):
         meter.add(second)
-    assert meter.usual_level is None
+    assert meter.heard() is None
     for _ in range(2):
         meter.add(second)
-    assert meter.usual_level == pytest.approx(-20.0, abs=0.1)
+    heard = meter.heard()
+    assert heard is not None
+    assert heard.duration == pytest.approx(6.0)
+    assert heard.rms_energy == pytest.approx([0.1] * 1800, abs=0.001)
+
+
+@pytest.mark.parametrize("quiet_seconds", [20, 100])
+def test_change_of_the_playback_gain_is_not_a_change_of_the_track(quiet_seconds: int) -> None:
+    """A track that starts too quiet and is corrected ends like one with the right gain."""
+    pcm = np.frombuffer(_pcm(COLD_ENDING, TRACK_SECONDS), np.float32).copy()
+    tail, heard = _track(COLD_ENDING)
+    pcm[: quiet_seconds * RATE * 2] *= 10 ** (-12 / 20)
+    meter = LevelMeter(PCM_FORMAT)
+    meter.add(pcm.tobytes())
+
+    curve = meter.heard(lambda seconds: -12.0 if seconds < quiet_seconds else 0.0)
+
+    assert curve is not None
+    assert curve.rms_energy == pytest.approx(heard.rms_energy, rel=0.02)
+    assert _plan(tail, curve) == _plan(tail, heard)
 
 
 def test_jump_to_the_end_keeps_the_last_note() -> None:
     """A listener who jumps to 10 seconds before a cold ending still hears all of it."""
     tail, _ = _track(COLD_ENDING)
-    heard = tail[-10 * PCM_FORMAT.pcm_sample_size :]
+    ending = tail[-10 * PCM_FORMAT.pcm_sample_size :]
     meter = LevelMeter(PCM_FORMAT)
-    meter.add(heard)
+    meter.add(ending)
 
-    handover = plan_handover(heard, PCM_FORMAT, None, meter.usual_level)
+    handover = plan_handover(ending, PCM_FORMAT, None, meter.heard())
 
     # the last note ends 3 seconds before the end of the file
     assert handover.start == pytest.approx(7.0, abs=0.1)
@@ -263,16 +284,17 @@ def test_jump_to_the_end_keeps_the_last_note() -> None:
 @pytest.mark.parametrize("scale", [1.0, 0.5])
 def test_stored_analysis_goes_before_the_heard_level(scale: float) -> None:
     """The analysis decides whatever its scale is, the heard level is only a stand-in."""
-    tail, usual = _track(COLD_ENDING)
+    tail, heard = _track(COLD_ENDING)
+    _, other = _track([(0, 0), (150, 0), (151, -20), (180, -20)])
     times, dbs = zip(*COLD_ENDING, strict=True)
     levels = np.interp(np.arange(1800) / 10, times, dbs)
     analysis = AudioAnalysisData(
         duration=TRACK_SECONDS, rms_energy=(scale * 10 ** (levels / 20)).tolist()
     )
 
-    stored = plan_handover(tail, PCM_FORMAT, analysis, heard_level=usual + 30)
+    stored = plan_handover(tail, PCM_FORMAT, analysis, heard=other)
 
-    assert stored.start == pytest.approx(_plan(tail, usual).start, abs=0.1)
+    assert stored.start == pytest.approx(_plan(tail, heard).start, abs=0.1)
 
 
 @pytest.mark.parametrize(
@@ -281,15 +303,48 @@ def test_stored_analysis_goes_before_the_heard_level(scale: float) -> None:
 def test_next_track_waits_for_the_last_word(sung_until: float, delay: float) -> None:
     """A singer finishes the word, but does not hold up the next track for long."""
     # cold, but audible for long enough to wait in
-    tail, usual = _track(
+    tail, heard = _track(
         [(0, -10), (177, -10), (177.05, -25), (177.95, -27), (178.1, -45), (180, -90)]
     )
     singing = [float(index / 10 < sung_until) for index in range(1800)]
     analysis = AudioAnalysisData(duration=TRACK_SECONDS, vocal_activity=singing)
 
-    handover = plan_handover(tail, PCM_FORMAT, analysis, heard_level=usual)
+    handover = plan_handover(tail, PCM_FORMAT, analysis, heard=heard)
 
-    assert handover.start - _plan(tail, usual).start == pytest.approx(delay, abs=0.1)
+    assert handover.start - _plan(tail, heard).start == pytest.approx(delay, abs=0.1)
+
+
+@pytest.mark.parametrize(
+    ("tones", "delay"),
+    [
+        pytest.param([(300, 1.0), (6000, 0.1)], 0.6, id="voice"),
+        pytest.param([(100, 1.5), (300, 1.0), (6000, 0.1)], 0.0, id="band with a bass"),
+        pytest.param([(300, 1.0)], 0.0, id="tone without the highs of speech"),
+    ],
+)
+@pytest.mark.parametrize("singing_known", [False, True])
+def test_a_voice_is_waited_for_without_an_analysis(
+    tones: list[tuple[float, float]], delay: float, singing_known: bool
+) -> None:
+    """What sounds like a last word may end, unless the analysis knows that nobody sings."""
+    rate = 32000
+    pcm_format = AudioFormat(
+        content_type=ContentType.PCM_F32LE, sample_rate=rate, bit_depth=32, channels=2
+    )
+    times = np.arange(60 * rate) / rate
+    # 5 dB down at 57 seconds, 9 dB at 57.2, 14 dB at 57.6 and over at 57.9
+    level = np.interp(times, [0, 57, 57.01, 57.2, 57.6, 57.9, 60], [0, 0, -5, -9, -14, -21, -90])
+    wave = sum(gain * np.sin(2 * np.pi * tone * times) for tone, gain in tones)
+    pcm = np.repeat((0.2 * wave * 10 ** (level / 20)).astype(np.float32), 2).tobytes()
+    meter = LevelMeter(pcm_format)
+    meter.add(pcm)
+    analysis = AudioAnalysisData(duration=60.0, vocal_activity=[0.0] * 1800)
+
+    tail = pcm[-int(TAIL_SECONDS * pcm_format.pcm_sample_size) :]
+    handover = plan_handover(tail, pcm_format, analysis if singing_known else None, meter.heard())
+
+    expected = 57.0 + (0.0 if singing_known else delay)
+    assert 60 - TAIL_SECONDS + handover.start == pytest.approx(expected, abs=0.1)
 
 
 @pytest.mark.parametrize("seconds", [6.0, 10.0])
@@ -299,12 +354,12 @@ def test_a_singer_in_a_fade_out_is_not_waited_for(seconds: float) -> None:
         (TRACK_SECONDS - seconds * left / 20, -10 + 20 * math.log10(max(left / 20, 0.001)))
         for left in range(20, -1, -1)
     ]
-    tail, usual = _track([(0, -10), *levels])
+    tail, heard = _track([(0, -10), *levels])
     analysis = AudioAnalysisData(duration=TRACK_SECONDS, vocal_activity=[1.0] * 1800)
 
-    handover = plan_handover(tail, PCM_FORMAT, analysis, heard_level=usual)
+    handover = plan_handover(tail, PCM_FORMAT, analysis, heard=heard)
 
-    assert handover.start == pytest.approx(_plan(tail, usual).start)
+    assert handover.start == pytest.approx(_plan(tail, heard).start)
 
 
 @pytest.mark.parametrize(
@@ -314,10 +369,10 @@ def test_a_singer_in_a_fade_out_is_not_waited_for(seconds: float) -> None:
 )
 def test_unusable_analysis_leaves_the_heard_level(rms_energy: list[float] | None) -> None:
     """A curve that can not tell the usual level is passed over."""
-    tail, usual = _track(COLD_ENDING)
+    tail, heard = _track(COLD_ENDING)
     analysis = AudioAnalysisData(duration=TRACK_SECONDS, rms_energy=rms_energy)
 
-    assert plan_handover(tail, PCM_FORMAT, analysis, usual) == _plan(tail, usual)
+    assert plan_handover(tail, PCM_FORMAT, analysis, heard) == _plan(tail, heard)
 
 
 @pytest.mark.parametrize("seconds", [0, 45], ids=["empty tail", "silent tail"])
@@ -326,7 +381,7 @@ def test_unusable_tail_is_not_applicable(seconds: int) -> None:
     tail = bytes(int(seconds * PCM_FORMAT.pcm_sample_size))
 
     with pytest.raises(SmartFadeNotApplicable):
-        _plan(tail, -20.0)
+        _plan(tail, STEADY)
 
 
 @pytest.mark.parametrize(
@@ -334,11 +389,11 @@ def test_unusable_tail_is_not_applicable(seconds: int) -> None:
 )
 async def test_mixer_renders_the_plan(levels: Levels) -> None:
     """The mixer picks the fade, and the mix is as long as the plan says."""
-    tail, usual = _track(levels)
+    tail, heard = _track(levels)
     head = tail[: int(30 * PCM_FORMAT.pcm_sample_size)]
     mixer = _mixer()
 
-    fade = await _build(mixer, tail, usual)
+    fade = await _build(mixer, tail, heard)
     mixed = b"".join([chunk async for chunk in mixer.mix(fade, head, tail, PCM_FORMAT)])
 
     assert isinstance(fade, RadioTransition)
@@ -356,13 +411,13 @@ async def test_near_silent_opening_plays_under_an_ending_that_stops(
     ending: Levels, opening: float
 ) -> None:
     """The next track is heard when the old one stops, which plays at full level until then."""
-    tail, usual = _track(ending)
+    tail, heard = _track(ending)
     # near-silent for 2 seconds
     head = _pcm([(0, -45), (2, -45), (2.01, -10), (30, -10)], 30)
     mixer = _mixer()
-    without = (await _build(mixer, tail, usual)).timing_info
+    without = (await _build(mixer, tail, heard)).timing_info
 
-    fade = await _build(mixer, tail, usual, head)
+    fade = await _build(mixer, tail, heard, head)
     mixed = b"".join([chunk async for chunk in mixer.mix(fade, head, tail, PCM_FORMAT)])
 
     timing = fade.timing_info
@@ -381,14 +436,14 @@ async def test_every_combination_of_analyses_gets_the_transition(
     tail_analyzed: bool, head_analyzed: bool
 ) -> None:
     """The next track starts at the same moment, however much of the analysis is there."""
-    tail, usual = _track(COLD_ENDING)
+    tail, heard = _track(COLD_ENDING)
     opening: Levels = [(0, -120), (1, -120), (1.01, -10), (180, -10)]
     rows = {
         "outgoing": _analysis(COLD_ENDING) if tail_analyzed else None,
         "incoming": _analysis(opening) if head_analyzed else None,
     }
 
-    fade = await _build(_mixer(rows), tail, usual, _pcm(opening, 30))
+    fade = await _build(_mixer(rows), tail, heard, _pcm(opening, 30))
 
     assert isinstance(fade, RadioTransition)
     starts = TRACK_SECONDS - TAIL_SECONDS + fade.timing_info.pre_crossfade_duration
@@ -397,41 +452,41 @@ async def test_every_combination_of_analyses_gets_the_transition(
 
 
 @pytest.mark.parametrize(
-    ("tail", "heard_level"),
+    ("tail", "heard"),
     [
         pytest.param(LOUD_TAIL, None, id="too little heard"),
-        pytest.param(bytes(len(LOUD_TAIL)), -20.0, id="silent tail"),
-        pytest.param(b"", -20.0, id="empty tail"),
+        pytest.param(bytes(len(LOUD_TAIL)), STEADY, id="silent tail"),
+        pytest.param(b"", STEADY, id="empty tail"),
     ],
 )
 async def test_mixer_falls_back_to_the_standard_crossfade(
-    tail: bytes, heard_level: float | None
+    tail: bytes, heard: AudioAnalysisData | None
 ) -> None:
     """A track that gives no answer still gets a fade."""
-    assert isinstance(await _build(_mixer(), tail, heard_level), StandardCrossFade)
+    assert isinstance(await _build(_mixer(), tail, heard), StandardCrossFade)
 
 
 @pytest.mark.parametrize("broken", ["analysis", "buffer"])
 async def test_an_error_ends_in_the_standard_crossfade(broken: str) -> None:
     """Playback goes on when something the transition reads is broken."""
-    tail, usual = _track(COLD_ENDING)
+    tail, heard = _track(COLD_ENDING)
     mixer = _mixer()
     head = _pcm(COLD_ENDING, 30)
     if broken == "analysis":
         lookup = AsyncMock(side_effect=RuntimeError("database is gone"))
         mixer.streams.audio_analysis.get_audio_analysis = lookup  # type: ignore[method-assign]
 
-    fade = await _build(mixer, tail, usual, head, broken_buffer=broken == "buffer")
+    fade = await _build(mixer, tail, heard, head, broken_buffer=broken == "buffer")
 
     assert isinstance(fade, StandardCrossFade)
 
 
 async def test_silence_is_shorter_at_a_faster_playback_speed() -> None:
     """The buffered audio is at normal speed, what is played over the ending is not."""
-    tail, usual = _track(COLD_ENDING)
+    tail, heard = _track(COLD_ENDING)
     head = _pcm([(0, -120), (4, -120), (4.01, -10), (30, -10)], 30)
 
-    fade = await _build(_mixer(), tail, usual, head, playback_speed=2.0)
+    fade = await _build(_mixer(), tail, heard, head, playback_speed=2.0)
 
     assert fade.timing_info.fadein_trimmed_duration == pytest.approx(1.95, abs=0.1)
 
@@ -441,13 +496,13 @@ async def test_track_that_starts_in_the_middle_has_no_opening(
     seek_position: int, first_buffered_chunk: int
 ) -> None:
     """Nothing is cut off a track of which the start is not played or not there any more."""
-    tail, usual = _track(COLD_ENDING)
+    tail, heard = _track(COLD_ENDING)
     head = _pcm([(0, -120), (2, -120), (2.01, -10), (30, -10)], 30)
 
     fade = await _build(
         _mixer(),
         tail,
-        usual,
+        heard,
         head,
         seek_position=seek_position,
         first_buffered_chunk=first_buffered_chunk,
@@ -459,9 +514,9 @@ async def test_track_that_starts_in_the_middle_has_no_opening(
 
 async def test_without_the_setting_nothing_changes() -> None:
     """Smart crossfade does what it did before when radio transitions are off."""
-    tail, usual = _track(COLD_ENDING)
+    tail, heard = _track(COLD_ENDING)
 
-    fade = await _build(_mixer(), tail, usual, radio_transition=False)
+    fade = await _build(_mixer(), tail, heard, radio_transition=False)
 
     assert isinstance(fade, StandardCrossFade)
 
@@ -489,18 +544,19 @@ def _analysis(levels: Levels) -> AudioAnalysisData:
     return AudioAnalysisData(duration=TRACK_SECONDS, rms_energy=curve.tolist())
 
 
-def _plan(tail: bytes, heard_level: float) -> Handover:
+def _plan(tail: bytes, heard: AudioAnalysisData) -> Handover:
     """Plan the handover of a track without an analysis."""
-    return plan_handover(tail, PCM_FORMAT, None, heard_level)
+    return plan_handover(tail, PCM_FORMAT, None, heard)
 
 
-def _track(levels: Levels) -> tuple[bytes, float]:
-    """Return the PCM tail and the usual level of a track that follows the level curve."""
+def _track(levels: Levels) -> tuple[bytes, AudioAnalysisData]:
+    """Return the PCM tail and the heard curve of a track that follows the level curve."""
     pcm = _pcm(levels, TRACK_SECONDS)
     meter = LevelMeter(PCM_FORMAT)
     meter.add(pcm)
-    assert meter.usual_level is not None
-    return pcm[-int(TAIL_SECONDS * PCM_FORMAT.pcm_sample_size) :], meter.usual_level
+    heard = meter.heard()
+    assert heard is not None
+    return pcm[-int(TAIL_SECONDS * PCM_FORMAT.pcm_sample_size) :], heard
 
 
 def _pcm(levels: Levels, seconds: float) -> bytes:
@@ -527,7 +583,7 @@ def _mixer(rows: dict[str, AudioAnalysisData | None] | None = None) -> SmartFade
 async def _build(
     mixer: SmartFadesMixer,
     tail: bytes,
-    heard_level: float | None,
+    heard: AudioAnalysisData | None,
     head: bytes | None = None,
     *,
     radio_transition: bool = True,
@@ -565,6 +621,6 @@ async def _build(
         fade_out_data=tail,
         fade_in_bytes_len=int(30 * PCM_FORMAT.pcm_sample_size),
         radio_transition=radio_transition,
-        fade_out_heard_level=heard_level,
+        fade_out_heard=heard,
         fade_in_playback_speed=playback_speed,
     )

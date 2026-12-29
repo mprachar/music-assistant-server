@@ -688,9 +688,9 @@ With the `radio_transitions` setting on, smart crossfade lets a track play to it
 
 | Needed | First | Without it | Without that |
 |---|---|---|---|
-| Usual level of the outgoing track | 60th percentile of its stored `rms_energy` | `LevelMeter`, which measured the track while it played | standard crossfade (less than 5 seconds were heard) |
+| Usual level of the outgoing track | 60th percentile of its stored `rms_energy` | the same from the curve `LevelMeter` measured while the track played, without changes of the normalization gain | standard crossfade (less than 5 seconds were heard) |
 | Start of the incoming track | its buffered audio, measured against its stored analysis | its buffered audio alone, or its stored analysis alone | plays from its first sample |
-| Last sung word | stored `vocal_activity` | not waited for | |
+| Last sung word | stored `vocal_activity` | half a second of the ending, by its share of bass and of high sounds | |
 
 A silent tail and any error end in the standard crossfade too. The meter only runs while the setting is on.
 
@@ -700,7 +700,7 @@ A silent tail and any error end in the standard crossfade too. The meter only ru
 - A short recorded fade-out, 30 dB down within 10 seconds of the drop, is held up against its own fade until then, so its last words are heard. It rises by 1.8 dB per second to at most 16 dB.
 - A longer ending that only gets quieter hands over 2 seconds after the drop. One that comes back, such as a false ending, does not.
 - A last chord that only rings out hands over up to 1 second sooner.
-- When the music stops within a second and the stored analysis hears singing at the handover, the incoming track waits for that word to end, for at most 1 second.
+- When the music stops within a second and somebody sings at the handover, the incoming track waits for that word to end, for at most 1 second. Without a stored `vocal_activity`, what sounds there counts as a voice when bass is less than half of its power and it has some of the high sounds of speech. It is then waited for until it is 14 dB down. This is a guess: it misses some words, and waits for some instruments.
 - A last hit that stands alone in a quiet ending, such as a closing gong, rings for 3.5 to 6 seconds first. The ending rises slowly towards it, by at most 8 dB.
 
 Every rise is planned from the measured peaks, which stay under -1 dBFS, and under -8 dBFS while the next track plays over a held-up fade-out. Nothing is compressed or limited.

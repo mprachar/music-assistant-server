@@ -286,6 +286,7 @@ if TYPE_CHECKING:
     from music_assistant.controllers.streams.smart_fades.models import CrossfadeTimingInfo
     from music_assistant.helpers.ffmpeg import FlowLayout
     from music_assistant.mass import MusicAssistant
+    from music_assistant.models.audio_analysis import AudioAnalysisData
     from music_assistant.models.player_protocol import PlayerProtocol
     from music_assistant.models.provider import Provider
 
@@ -3159,7 +3160,9 @@ class StreamsAudio:
                         fade_out_data=fade_out_data,
                         fade_in_bytes_len=fade_in_buffer_size,
                         radio_transition=self.mass.streams.radio_transitions,
-                        fade_out_heard_level=level_meter.usual_level if level_meter else None,
+                        fade_out_heard=self._heard_curve(
+                            level_meter, streamdetails, start_position, playback_speed
+                        ),
                         fade_in_playback_speed=fade_in_playback_speed,
                     )
                     applied_mode = applied_crossfade_mode(smart_fade, transition_mode)
@@ -3372,7 +3375,7 @@ class StreamsAudio:
         assert pcm_format.content_type.is_pcm()
         queue_track = None
         last_fadeout_part: bytes = b""
-        last_heard_level: float | None = None
+        last_heard: AudioAnalysisData | None = None
         last_streamdetails: StreamDetails | None = None
         last_queue_track: QueueItem | None = None
         last_play_log_entry: PlayLogEntry | None = None
@@ -3631,7 +3634,7 @@ class StreamsAudio:
                             fade_out_data=last_fadeout_part,
                             fade_in_bytes_len=incoming_crossfade_size,
                             radio_transition=self.mass.streams.radio_transitions,
-                            fade_out_heard_level=last_heard_level,
+                            fade_out_heard=last_heard,
                             fade_in_playback_speed=track_playback_speed,
                         )
                         build_seconds = asyncio.get_event_loop().time() - build_started
@@ -4006,7 +4009,12 @@ class StreamsAudio:
                     flow_mode=True,
                 ):
                     last_fadeout_part = bytes(crossfade_buffer[-crossfade_buffer_size:])
-                    last_heard_level = level_meter.usual_level if level_meter else None
+                    last_heard = self._heard_curve(
+                        level_meter,
+                        queue_track.streamdetails,
+                        raw_seek_position,
+                        track_playback_speed,
+                    )
                     last_streamdetails = queue_track.streamdetails
                     last_queue_track = queue_track
                     last_play_log_entry = play_log_entry
@@ -4434,6 +4442,29 @@ class StreamsAudio:
         ):
             return None
         return await LevelMeter.create(pcm_format)
+
+    def _heard_curve(
+        self,
+        level_meter: LevelMeter | None,
+        streamdetails: StreamDetails,
+        start_position: float,
+        playback_speed: float,
+    ) -> AudioAnalysisData | None:
+        """
+        Return the loudness curve that was measured while an item played.
+
+        :param level_meter: The meter of the item, None when it was not measured.
+        :param streamdetails: The stream details of the item.
+        :param start_position: Position in the item in seconds where the meter started.
+        :param playback_speed: Speed the item was played at.
+        """
+        if level_meter is None:
+            return None
+        if (item_gain := self.item_gains.get(streamdetails)) is None:
+            return level_meter.heard()
+        return level_meter.heard(
+            lambda seconds: item_gain.gain_at(start_position + seconds * playback_speed)
+        )
 
     def _notify_provider_stream_started(
         self, streamdetails: StreamDetails, from_item_start: bool

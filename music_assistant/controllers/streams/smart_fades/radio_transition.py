@@ -21,18 +21,20 @@ from music_assistant.controllers.streams.smart_fades.models import (
     CrossfadeTimingInfo,
     SmartFadeNotApplicable,
 )
-from music_assistant.controllers.streams.smart_fades.vocal import parse_vocal_probabilities
+from music_assistant.controllers.streams.smart_fades.vocal import (
+    VocalTimeline,
+    parse_vocal_probabilities,
+)
 from music_assistant.helpers.audio import pcm_to_float
+from music_assistant.models.audio_analysis import AudioAnalysisData
 
 if TYPE_CHECKING:
     import logging
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable
 
     import numpy as np
     import numpy.typing as npt
     from music_assistant_models.media_items import AudioFormat
-
-    from music_assistant.models.audio_analysis import AudioAnalysisData
 
     type FloatArray = npt.NDArray[np.floating]
 
@@ -78,6 +80,12 @@ MAX_ECHO_SECONDS = 0.5
 # and the music stops within that time
 SINGING_PROBABILITY = 0.5
 MAX_WORD_SECONDS = 1.0
+# without an analysis, what goes on there is taken for a voice when it has little bass, unlike a
+# ringing band, and some of the high sounds of speech; shares of the total power
+VOICE_MAX_BASS_DB = -3.0
+VOICE_MIN_HIGHS_DB = -27.0
+VOICE_HEARD_SECONDS = 0.5
+WORD_END_DROP_DB = 14.0
 
 # a last hit that stands alone in a quiet ending is raised, and rings before the handover
 HIT_RISE_DB = 15.0
@@ -104,6 +112,7 @@ LEADING_MARGIN_SECONDS = 0.1  # keeps the first note whole
 # level too low, and then the outgoing track plays on longer instead of being cut
 MIN_HEARD_SECONDS = 5.0
 HEARD_BLOCK_SECONDS = 0.1
+STORED_BINS = 1800
 
 LEVEL_HOP_SECONDS = 0.01
 LEVEL_WINDOW_HOPS = 5
@@ -111,7 +120,11 @@ LEVEL_WINDOW_SECONDS = LEVEL_HOP_SECONDS * LEVEL_WINDOW_HOPS
 
 
 class LevelMeter:
-    """Measures the usual level of a track while it plays, for a track without an analysis."""
+    """
+    Measures the loudness curve of a track while it plays, for a track without an analysis.
+
+    It measures like the stored analysis does, so both lead to the same usual level.
+    """
 
     def __init__(self, pcm_format: AudioFormat) -> None:
         """
@@ -120,10 +133,9 @@ class LevelMeter:
         :param pcm_format: Audio format of the chunks.
         """
         self._content_type = pcm_format.content_type
-        self._block_samples = (
-            int(HEARD_BLOCK_SECONDS * pcm_format.sample_rate) * pcm_format.channels
-        )
-        self._block_size = self._block_samples * pcm_format.bit_depth // 8
+        self._channels = pcm_format.channels
+        self._block_frames = int(HEARD_BLOCK_SECONDS * pcm_format.sample_rate)
+        self._block_size = self._block_frames * self._channels * pcm_format.bit_depth // 8
         self._pending = bytearray()
         self._levels = array("f")  # 0.14 MB per hour of audio
 
@@ -153,18 +165,35 @@ class LevelMeter:
             return
         samples = pcm_to_float(bytes(self._pending[:size]), self._content_type)
         del self._pending[:size]
-        blocks = samples.reshape(-1, self._block_samples)
-        power = np.einsum("ij,ij->i", blocks, blocks) / self._block_samples
+        # a matrix product is many times faster here than a mean over the channels
+        mono = samples.reshape(-1, self._channels) @ np.full(
+            self._channels, 1 / self._channels, np.float32
+        )
+        blocks = mono.reshape(-1, self._block_frames)
+        power = np.einsum("ij,ij->i", blocks, blocks) / self._block_frames
         self._levels.extend((10.0 * np.log10(power + 1e-12)).tolist())
 
-    @property
-    def usual_level(self) -> float | None:
-        """Return the usual level in dB, None when too little of the track was heard."""
+    def heard(self, gain_at: Callable[[float], float] | None = None) -> AudioAnalysisData | None:
+        """
+        Return what was heard as the loudness curve of an analysis, None when it is too little.
+
+        :param gain_at: Gain in dB the track was played at, by the seconds that were heard until
+            then. It can change while a track plays, which is not a change of the track itself.
+        """
         import numpy as np  # noqa: PLC0415
 
-        if len(self._levels) * HEARD_BLOCK_SECONDS < MIN_HEARD_SECONDS:
+        count = len(self._levels)
+        duration = count * HEARD_BLOCK_SECONDS
+        if duration < MIN_HEARD_SECONDS:
             return None
-        return float(np.percentile(self._levels, 60))
+        levels = np.asarray(self._levels, dtype=np.float64)
+        if gain_at is not None:
+            levels -= [gain_at(index * HEARD_BLOCK_SECONDS) for index in range(count)]
+        # mean power per bin, in the bins of a stored curve
+        total = np.concatenate([[0.0], np.cumsum(10.0 ** (levels / 10.0))])
+        edges = np.linspace(0, count, STORED_BINS + 1)
+        power = np.diff(np.interp(edges, np.arange(count + 1), total)) / np.diff(edges)
+        return AudioAnalysisData(duration=duration, rms_energy=np.sqrt(power).tolist())
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,7 +297,7 @@ class RadioTransition(SmartFade):
         logger: logging.Logger,
         fade_out_data: bytes,
         fade_out_analysis: AudioAnalysisData | None,
-        fade_out_heard_level: float | None,
+        fade_out_heard: AudioAnalysisData | None,
         fade_in_opening: Opening,
     ) -> None:
         """
@@ -277,14 +306,14 @@ class RadioTransition(SmartFade):
         :param logger: Logger for debug output.
         :param fade_out_data: PCM buffer of the outgoing track's tail.
         :param fade_out_analysis: Analysis data for the outgoing track, if there is any.
-        :param fade_out_heard_level: Usual level in dB of the outgoing track, measured while it
-            played. It is only used when the analysis does not tell the level.
+        :param fade_out_heard: Loudness curve of the outgoing track, measured while it played.
+            It is only used when the analysis does not tell the usual level.
         :param fade_in_opening: How the incoming track starts.
         """
         super().__init__(logger)
         self.fade_out_data = fade_out_data
         self.fade_out_analysis = fade_out_analysis
-        self.fade_out_heard_level = fade_out_heard_level
+        self.fade_out_heard = fade_out_heard
         self.fade_in_opening = fade_in_opening
 
     def build(
@@ -301,7 +330,7 @@ class RadioTransition(SmartFade):
         :raises SmartFadeNotApplicable: When the tail gives no answer.
         """
         handover = plan_handover(
-            self.fade_out_data, pcm_format, self.fade_out_analysis, self.fade_out_heard_level
+            self.fade_out_data, pcm_format, self.fade_out_analysis, self.fade_out_heard
         )
         rate = pcm_format.sample_rate
         tail_duration = fade_out_bytes_len / pcm_format.pcm_sample_size
@@ -344,7 +373,7 @@ def plan_handover(
     fade_out_data: bytes,
     pcm_format: AudioFormat,
     analysis: AudioAnalysisData | None,
-    heard_level: float | None,
+    heard: AudioAnalysisData | None,
 ) -> Handover:
     """
     Decide where the outgoing track hands over to the next one.
@@ -352,8 +381,8 @@ def plan_handover(
     :param fade_out_data: PCM buffer of the outgoing track's tail.
     :param pcm_format: Audio format of the buffer.
     :param analysis: Analysis data for the outgoing track, if there is any.
-    :param heard_level: Usual level in dB measured while the track played, for when the analysis
-        does not tell it.
+    :param heard: Loudness curve measured while the track played, for when the analysis does not
+        tell the usual level.
     :raises SmartFadeNotApplicable: When the tail or the usual level gives no answer.
     """
     try:
@@ -364,8 +393,8 @@ def plan_handover(
     curve = _measure_levels([samples], pcm_format.sample_rate)
     tail_duration = len(samples) / pcm_format.sample_rate
     usual = _stored_usual_level(analysis, curve, tail_duration) if analysis else None
-    if usual is None:
-        usual = heard_level
+    if usual is None and heard:
+        usual = _stored_usual_level(heard, curve, tail_duration)
     if usual is None:
         raise SmartFadeNotApplicable("the usual level of the outgoing track is not known")
     end = curve.last_time_above(max(usual - SILENCE_DROP_DB, SILENCE_FLOOR_DB))
@@ -390,8 +419,16 @@ def plan_handover(
         start = max(start, faded)
     # a singer in a recorded fade-out goes on past any handover, so only a quick end is waited for
     ends_quickly = faded - curve.last_time_above(usual - ENDING_DROP_DB) <= MAX_WORD_SECONDS
-    if stops and ends_quickly and analysis:
-        start = max(start, min(_finish_word(analysis, start, tail_duration), faded))
+    if stops and ends_quickly:
+        word_end = start
+        if analysis and (singing := parse_vocal_probabilities(analysis)):
+            tail_start = singing.frame_duration * len(singing.probabilities) - tail_duration
+            word_end = _finish_word(singing, tail_start, start)
+        elif _sounds_like_a_voice(samples, pcm_format.sample_rate, start):
+            word_end = min(
+                curve.last_time_above(usual - WORD_END_DROP_DB), start + MAX_WORD_SECONDS
+            )
+        start = max(start, min(word_end, faded))
     fade_duration = min(max(end - start, MIN_FADE_SECONDS), MAX_FADE_SECONDS)
     return Handover(start, fade_duration, stops=stops)
 
@@ -526,19 +563,39 @@ def _skip_ringing(curve: LevelCurve, usual: float, drop: float) -> float:
     return max(float(curve.times[index[0]]), drop - RING_LEAD_SECONDS)
 
 
-def _finish_word(analysis: AudioAnalysisData, start: float, tail_duration: float) -> float:
+def _finish_word(singing: VocalTimeline, tail_start: float, start: float) -> float:
     """Return the start, delayed to the end of a word that is still being sung there."""
-    timeline = parse_vocal_probabilities(analysis)
-    if timeline is None or not analysis.duration:
-        return start
-    bin_duration = timeline.frame_duration
-    tail_start = analysis.duration - tail_duration
+    bin_duration = singing.frame_duration
     first = max(0, int((tail_start + start) / bin_duration))
     latest = start + MAX_WORD_SECONDS
-    for index, probability in enumerate(timeline.probabilities[first:], first):
+    for index, probability in enumerate(singing.probabilities[first:], first):
         if probability < SINGING_PROBABILITY:
             return min(max(start, index * bin_duration - tail_start), latest)
     return latest
+
+
+def _sounds_like_a_voice(samples: npt.NDArray[np.float32], rate: int, start: float) -> bool:
+    """
+    Return whether the audio from a moment on is more likely a voice than a ringing band.
+
+    :param samples: The tail, in frames of all channels.
+    :param rate: Sample rate of the tail.
+    :param start: The moment, in seconds from the start of the tail.
+    """
+    import numpy as np  # noqa: PLC0415
+
+    first = int(start * rate)
+    mono = samples[first : first + int(VOICE_HEARD_SECONDS * rate)].mean(axis=1)
+    if len(mono) < HEARD_BLOCK_SECONDS * rate:
+        return False
+    power = np.abs(np.fft.rfft(mono * np.hanning(len(mono)))) ** 2
+    frequency = np.fft.rfftfreq(len(mono), 1 / rate)
+
+    def share(low: float, high: float) -> float:
+        inside = power[(frequency >= low) & (frequency < high)].sum()
+        return float(10.0 * np.log10((inside + 1e-12) / (power.sum() + 1e-12)))
+
+    return share(20, 200) < VOICE_MAX_BASS_DB and share(5000, 16000) > VOICE_MIN_HIGHS_DB
 
 
 def _find_last_hit(
