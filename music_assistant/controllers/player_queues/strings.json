@@ -42,7 +42,7 @@
     },
     "radio_transitions": {
       "label": "Radio-style transitions",
-      "description": "Smart crossfade lets each track play to its ending and then starts the next one right away, instead of planning a beatmatched blend. It uses the audio analysis of a track, or the loudness measured while the track played when there is none, so it also works without the smart fades analysis provider. It needs a larger audio buffer (balanced or higher)."
+      "description": "Changes how smart crossfade joins two tracks. When this is on, each track plays to its natural ending and the next one starts right after it, like on the radio. When this is off, smart crossfade blends the tracks and matches their beats where it can.\n\nThis also works for tracks that have not been analyzed yet. It needs a larger audio buffer (balanced or higher)."
     },
     "crossfade_mode": {
       "label": "Crossfade mode",
