@@ -114,6 +114,7 @@ MIN_HEARD_SECONDS = 5.0
 HEARD_BLOCK_SECONDS = 0.1
 STORED_BINS = 1800
 HEARD_BIN_BLOCKS = 20  # a long mix gets more bins, so enough of them are in its tail
+HEARD_INLINE_BYTES = 400_000  # about a second at 48 kHz; more is measured off the event loop
 
 LEVEL_HOP_SECONDS = 0.01
 LEVEL_WINDOW_HOPS = 5
@@ -150,6 +151,17 @@ class LevelMeter:
         if "numpy" not in sys.modules:
             await asyncio.to_thread(importlib.import_module, "numpy")
         return cls(pcm_format)
+
+    async def listen(self, chunk: bytes) -> None:
+        """
+        Measure a chunk while the track plays, a big one without holding up the event loop.
+
+        :param chunk: PCM audio, of any length.
+        """
+        if len(chunk) > HEARD_INLINE_BYTES:
+            await asyncio.to_thread(self.add, chunk)
+        else:
+            self.add(chunk)
 
     def add(self, chunk: bytes) -> None:
         """
@@ -396,6 +408,7 @@ def plan_handover(
     curve = _measure_levels([samples], pcm_format.sample_rate)
     tail_duration = len(samples) / pcm_format.sample_rate
     usual = _stored_usual_level(analysis, curve, tail_duration) if analysis else None
+    analyzed = usual is not None
     if usual is None and heard:
         usual = _stored_usual_level(heard, curve, tail_duration)
     if usual is None:
@@ -427,7 +440,7 @@ def plan_handover(
         if analysis and (singing := parse_vocal_probabilities(analysis)):
             tail_start = singing.frame_duration * len(singing.probabilities) - tail_duration
             word_end = _finish_word(singing, tail_start, start)
-        elif _sounds_like_a_voice(samples, pcm_format.sample_rate, start):
+        elif not analyzed and _sounds_like_a_voice(samples, pcm_format.sample_rate, start):
             word_end = min(
                 curve.last_time_above(usual - WORD_END_DROP_DB), start + MAX_WORD_SECONDS
             )

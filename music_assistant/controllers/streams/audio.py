@@ -2979,7 +2979,7 @@ class StreamsAudio:
                 if total_chunks_received == 1 and queue_item.streamdetails:
                     source_buffer = queue_item.streamdetails.buffer
                 if level_meter is not None:
-                    level_meter.add(chunk)
+                    await level_meter.listen(chunk)
                 tail_window.extend(chunk)
                 del chunk
                 hold_target = tail_hold_target(queue_item, crossfade_buffer_size, frame_size)
@@ -3681,6 +3681,7 @@ class StreamsAudio:
                 source_buffer: AudioBuffer | None = None
                 holding_back = item_crossfade_mode != CrossfadeMode.DISABLED
                 level_meter = await self._create_level_meter(item_crossfade_mode, pcm_format)
+                metered_from = float(raw_seek_position)
 
                 if last_fadeout_part:
                     # the item fades in over the one before: it does not start on its end
@@ -3755,7 +3756,7 @@ class StreamsAudio:
                         # window, or (at a boundary) whatever of the incoming overlap
                         # arrived before the mix starts
                         if level_meter is not None:
-                            level_meter.add(chunk)
+                            await level_meter.listen(chunk)
                         crossfade_buffer.extend(chunk)
                         del chunk
                         hold_target = (
@@ -3910,6 +3911,17 @@ class StreamsAudio:
                                     await asyncio.sleep(0)
                                 bytes_written += len(remaining_bytes)
                                 del remaining_bytes
+                            # the mixer read the start of this track, so the meter did not
+                            # hear it: it starts over where the loop below goes on
+                            level_meter = await self._create_level_meter(
+                                item_crossfade_mode, pcm_format
+                            )
+                            metered_from = (
+                                raw_seek_position
+                                + (mix_start_collected + overlap_pulled)
+                                / pcm_sample_size
+                                * track_playback_speed
+                            )
                             # the position was reported for the planned overlap; an
                             # incoming stream that ended short blended less than that,
                             # and the track must not be reported past its own audio
@@ -4012,7 +4024,7 @@ class StreamsAudio:
                     last_heard = self._heard_curve(
                         level_meter,
                         queue_track.streamdetails,
-                        raw_seek_position,
+                        metered_from,
                         track_playback_speed,
                     )
                     last_streamdetails = queue_track.streamdetails

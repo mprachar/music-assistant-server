@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import threading
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock
@@ -17,6 +18,7 @@ from music_assistant.controllers.streams.smart_fades.fades import StandardCrossF
 from music_assistant.controllers.streams.smart_fades.mixer import SmartFadesMixer
 from music_assistant.controllers.streams.smart_fades.models import SmartFadeNotApplicable
 from music_assistant.controllers.streams.smart_fades.radio_transition import (
+    HEARD_INLINE_BYTES,
     Handover,
     LevelMeter,
     Opening,
@@ -252,6 +254,27 @@ def test_usual_level_needs_enough_of_the_track() -> None:
     assert heard.rms_energy == pytest.approx([0.1] * 1800, abs=0.001)
 
 
+async def test_a_big_chunk_is_measured_off_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second of high resolution audio is measured in a thread, a small chunk right away."""
+    threads: list[int] = []
+    measure = LevelMeter.add
+
+    def add(meter: LevelMeter, chunk: bytes) -> None:
+        threads.append(threading.get_ident())
+        measure(meter, chunk)
+
+    monkeypatch.setattr(LevelMeter, "add", add)
+    meter = LevelMeter(PCM_FORMAT)
+
+    await meter.listen(bytes(HEARD_INLINE_BYTES))
+    await meter.listen(bytes(HEARD_INLINE_BYTES + 8))
+
+    assert threads[0] == threading.get_ident()
+    assert threads[1] != threading.get_ident()
+
+
 def test_a_mix_of_hours_has_a_usual_level_too() -> None:
     """The tail of a very long item is still compared with enough points of its curve."""
     minute = _pcm([(0, -10), (60, -10)], 60)
@@ -334,11 +357,11 @@ def test_next_track_waits_for_the_last_word(sung_until: float, delay: float) -> 
         pytest.param([(300, 1.0)], 0.0, id="tone without the highs of speech"),
     ],
 )
-@pytest.mark.parametrize("singing_known", [False, True])
+@pytest.mark.parametrize("known", [None, "singing", "loudness"])
 def test_a_voice_is_waited_for_without_an_analysis(
-    tones: list[tuple[float, float]], delay: float, singing_known: bool
+    tones: list[tuple[float, float]], delay: float, known: str | None
 ) -> None:
-    """What sounds like a last word may end, unless the analysis knows that nobody sings."""
+    """What sounds like a last word may end, but only when no usable analysis is there."""
     rate = 32000
     pcm_format = AudioFormat(
         content_type=ContentType.PCM_F32LE, sample_rate=rate, bit_depth=32, channels=2
@@ -350,12 +373,18 @@ def test_a_voice_is_waited_for_without_an_analysis(
     pcm = np.repeat((0.2 * wave * 10 ** (level / 20)).astype(np.float32), 2).tobytes()
     meter = LevelMeter(pcm_format)
     meter.add(pcm)
-    analysis = AudioAnalysisData(duration=60.0, vocal_activity=[0.0] * 1800)
+    heard = meter.heard()
+    assert heard is not None
+    analysis = {
+        None: None,
+        "singing": AudioAnalysisData(duration=60.0, vocal_activity=[0.0] * 1800),
+        "loudness": AudioAnalysisData(duration=60.0, rms_energy=heard.rms_energy),
+    }[known]
 
     tail = pcm[-int(TAIL_SECONDS * pcm_format.pcm_sample_size) :]
-    handover = plan_handover(tail, pcm_format, analysis if singing_known else None, meter.heard())
+    handover = plan_handover(tail, pcm_format, analysis, heard)
 
-    expected = 57.0 + (0.0 if singing_known else delay)
+    expected = 57.0 + (0.0 if known else delay)
     assert 60 - TAIL_SECONDS + handover.start == pytest.approx(expected, abs=0.1)
 
 

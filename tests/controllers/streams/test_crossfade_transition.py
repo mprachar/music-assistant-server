@@ -863,6 +863,46 @@ async def test_flow_leaves_the_playback_gain_out_of_what_it_heard(
     assert curve[-1] == pytest.approx(curve[0] * 10 ** (-10 / 20), rel=0.02)
 
 
+async def test_flow_takes_the_gain_from_where_the_mix_before_it_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The mixer reads the start of a track that is faded in, so its meter starts after that."""
+    items = [flow_queue_item(f"item-{number}", f"Track {number}", 60) for number in (1, 2, 3)]
+    audio, queue, mass = two_track_flow_audio(
+        monkeypatch,
+        next_item=items[1],
+        load_next=[items[1], items[2], QueueEmpty],
+        crossfade_mode=CrossfadeMode.SMART_CROSSFADE,
+    )
+    following: dict[str, SimpleNamespace] = {"item-1": items[1], "item-2": items[2]}
+    mass.player_queues.get_next_item.side_effect = lambda _, item_id: following.get(item_id)
+    mass.streams.radio_transitions = True
+    install_flow_item_streams(monkeypatch, audio, {item.queue_item_id: 60 for item in items})
+    positions: dict[str, list[float]] = {}
+
+    def gain_of(streamdetails: Any) -> SimpleNamespace:
+        def gain_at(position: float) -> float:
+            positions.setdefault(streamdetails.uri, []).append(position)
+            return 0.0
+
+        return SimpleNamespace(gain_at=gain_at)
+
+    monkeypatch.setattr(audio.item_gains, "get", gain_of)
+
+    await _drain(
+        audio.get_queue_flow_stream(
+            cast("Any", queue), cast("Any", items[0]), TEST_PCM_FORMAT, session_id="session-1"
+        )
+    )
+
+    assert min(positions["test://item-1"]) == pytest.approx(0.0, abs=0.1)
+    # the mixer gets half of a track this short, and reads less than a second beyond that
+    second = positions["test://item-2"]
+    assert 30.0 <= min(second) < 31.0
+    # so the last one measured is the end of the track
+    assert max(second) == pytest.approx(60.0, abs=0.2)
+
+
 @pytest.mark.parametrize("radio_transitions", [True, False])
 async def test_item_stream_measures_the_usual_level_for_radio_transitions(
     monkeypatch: pytest.MonkeyPatch, radio_transitions: bool
