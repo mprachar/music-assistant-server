@@ -694,8 +694,8 @@ With the `radio_transitions` setting on, smart crossfade lets a track play to it
 
 A silent tail and any error end in the standard crossfade too. The meter only runs while the setting is on.
 
-- The incoming track starts, at its own level, where the outgoing one last drops 9 dB below its usual level. The outgoing track fades out under it in at most 2.5 seconds. A quiet intro does not bring it in earlier.
-- Silence at the start of the incoming track is skipped. An opening that is close to silent after an ending that stops plays under that ending, which stays at full level, until the incoming track gets within 20 dB of its usual level, for at most 10 seconds.
+- The incoming track starts, at its own level, where the outgoing one last drops 9 dB below its usual level. The outgoing track fades out under it in at most 2.5 seconds. An intro that is only quiet does not bring it in earlier.
+- Silence at the start of the incoming track is skipped. An opening that is close to silent plays under an ending that stops or fades out, which stays as loud as it is without it, until the incoming track gets within 20 dB of its usual level, for at most 10 seconds.
 - A quiet ending plays on until at most 8 seconds of it are left, or until it is 25 dB down.
 - A short recorded fade-out, 30 dB down within 10 seconds of the drop, is held up against its own fade until then, so its last words are heard. It rises by 1.8 dB per second to at most 16 dB.
 - A longer ending that only gets quieter hands over 2 seconds after the drop. One that comes back, such as a false ending, does not.

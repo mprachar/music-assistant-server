@@ -100,7 +100,7 @@ LIFT_DB_PER_SECOND = 1.0
 PEAK_CEILING_DB = -1.0
 
 # the start of the incoming track that is still this far below its usual level leaves a gap after
-# an ending that stops, so it plays under that ending instead, up to a maximum
+# an ending that stops or fades out, so it plays under that ending instead, up to a maximum
 OPENING_DROP_DB = 20.0
 MAX_OPENING_SECONDS = 10.0
 OPENING_HEARD_SECONDS = 45  # of the incoming track, to tell its usual level
@@ -259,8 +259,9 @@ class Handover:
     start: float
     fade_duration: float
     lift: Lift | None = None
-    # the outgoing track is loud until the next one starts
+    # the outgoing track is loud until the next one starts, or is a recorded fade-out
     stops: bool = False
+    fades_out: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -353,11 +354,13 @@ class RadioTransition(SmartFade):
         trim = min(self.fade_in_opening.silence, max(0.0, head_duration - 1.0))
         fade_duration = min(handover.fade_duration, tail_duration, head_duration - trim)
         start = min(handover.start, tail_duration - fade_duration)
-        # a near-silent opening plays under an ending that stops, it would be a gap after it
+        # a near-silent opening plays under the ending, it would be a gap after it
         opening = min(
             self.fade_in_opening.duration - trim, start, head_duration - trim - fade_duration
         )
-        opening = max(0.0, opening) if handover.stops else 0.0
+        if handover.fades_out:
+            opening -= LEADING_MARGIN_SECONDS  # its last word ends before the next track is heard
+        opening = max(0.0, opening) if handover.stops or handover.fades_out else 0.0
         fade_samples, opening_samples = int(fade_duration * rate), int(opening * rate)
         if fade_samples < 1:
             raise SmartFadeNotApplicable("not enough incoming audio")
@@ -423,11 +426,13 @@ def plan_handover(
         return _let_ring(curve, usual, hit, drop, end, peak)
     barely_audible = curve.last_time_above(usual - BARELY_AUDIBLE_DROP_DB)
     start = max(drop, min(barely_audible, end - MAX_LOST_SECONDS))
+    fades_out = False
     if start > drop + FADE_OUT_KEEP_SECONDS:
         held = curve.last_time_above(usual - HOLD_END_DROP_DB)
         if held <= drop + HOLD_MAX_SECONDS and _is_fade_out(curve, usual, drop, held):
             return _hold_up(curve, usual, samples, pcm_format.sample_rate, held, end)
         if _is_fade_out(curve, usual, drop, start):
+            fades_out = True
             start = drop + FADE_OUT_KEEP_SECONDS
     stops = start <= drop + 1.0
     faded = curve.last_time_above(usual - ECHO_DROP_DB)
@@ -446,7 +451,7 @@ def plan_handover(
             )
         start = max(start, min(word_end, faded))
     fade_duration = min(max(end - start, MIN_FADE_SECONDS), MAX_FADE_SECONDS)
-    return Handover(start, fade_duration, stops=stops)
+    return Handover(start, fade_duration, stops=stops, fades_out=fades_out)
 
 
 def find_opening(
@@ -721,9 +726,9 @@ def _hold_up(
     room = float((ceiling - peaks + lead * HOLD_LIFT_DB_PER_SECOND).min())
     gain_db = min(HOLD_MAX_LIFT_DB, sunk - HELD_DROP_DB, room)
     if gain_db < MIN_LIFT_DB:
-        return Handover(start, fade_duration)
+        return Handover(start, fade_duration, fades_out=True)
     lift = Lift(max(0.0, start - gain_db / HOLD_LIFT_DB_PER_SECOND), start, gain_db)
-    return Handover(start, fade_duration, lift)
+    return Handover(start, fade_duration, lift, fades_out=True)
 
 
 def _is_fade_out(curve: LevelCurve, usual: float, drop: float, start: float) -> bool:

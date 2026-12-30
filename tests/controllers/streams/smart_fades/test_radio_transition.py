@@ -445,18 +445,33 @@ async def test_mixer_renders_the_plan(levels: Levels) -> None:
     assert len(mixed) / PCM_FORMAT.pcm_sample_size == pytest.approx(planned, abs=0.01)
 
 
+async def test_a_track_that_starts_right_away_starts_after_a_fade_out() -> None:
+    """The short margin before its first note does not bring it in earlier."""
+    tail, heard = _track(SHORT_FADE_OUT)
+    head = _pcm([(0, -90), (1, -90), (1.01, -10), (30, -10)], 30)
+    mixer = _mixer()
+
+    without = (await _build(mixer, tail, heard)).timing_info
+    timing = (await _build(mixer, tail, heard, head)).timing_info
+
+    assert timing.fadein_trimmed_duration == pytest.approx(0.9, abs=0.05)
+    assert timing.pre_crossfade_duration == pytest.approx(without.pre_crossfade_duration, abs=0.02)
+
+
 @pytest.mark.parametrize(
-    ("ending", "opening"), [(COLD_ENDING, 2.0), (FADE_OUT, 0.0)], ids=["stops", "fades out"]
+    ("ending", "opening"),
+    [(COLD_ENDING, 2.0), (FADE_OUT, 1.9), (SHORT_FADE_OUT, 1.9), (LAST_HIT, 0.0)],
+    ids=["stops", "fades out", "held up", "last hit"],
 )
-async def test_near_silent_opening_plays_under_an_ending_that_stops(
-    ending: Levels, opening: float
-) -> None:
-    """The next track is heard when the old one stops, which plays at full level until then."""
+async def test_near_silent_opening_plays_under_the_ending(ending: Levels, opening: float) -> None:
+    """The next track is heard where the old one hands over, which plays the same until then."""
     tail, heard = _track(ending)
     # near-silent for 2 seconds
     head = _pcm([(0, -45), (2, -45), (2.01, -10), (30, -10)], 30)
     mixer = _mixer()
-    without = (await _build(mixer, tail, heard)).timing_info
+    plain = await _build(mixer, tail, heard)
+    without = plain.timing_info
+    alone = b"".join([chunk async for chunk in mixer.mix(plain, head, tail, PCM_FORMAT)])
 
     fade = await _build(mixer, tail, heard, head)
     mixed = b"".join([chunk async for chunk in mixer.mix(fade, head, tail, PCM_FORMAT)])
@@ -467,7 +482,7 @@ async def test_near_silent_opening_plays_under_an_ending_that_stops(
     assert timing.crossfade_duration == pytest.approx(without.crossfade_duration + lead, abs=0.01)
     untouched = int((timing.pre_crossfade_duration + lead) * RATE) * 8
     before = np.frombuffer(mixed[:untouched], np.float32)
-    assert before == pytest.approx(np.frombuffer(tail[:untouched], np.float32), abs=0.01)
+    assert before == pytest.approx(np.frombuffer(alone[:untouched], np.float32), abs=0.01)
 
 
 @pytest.mark.parametrize(
