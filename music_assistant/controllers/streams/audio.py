@@ -3161,7 +3161,7 @@ class StreamsAudio:
                         fade_in_bytes_len=fade_in_buffer_size,
                         radio_transition=self.mass.streams.radio_transitions,
                         fade_out_heard=self._heard_curve(
-                            level_meter, streamdetails, start_position, playback_speed
+                            level_meter, streamdetails, discard_position, playback_speed
                         ),
                         fade_in_playback_speed=fade_in_playback_speed,
                     )

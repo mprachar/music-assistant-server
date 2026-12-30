@@ -113,6 +113,7 @@ LEADING_MARGIN_SECONDS = 0.1  # keeps the first note whole
 MIN_HEARD_SECONDS = 5.0
 HEARD_BLOCK_SECONDS = 0.1
 STORED_BINS = 1800
+HEARD_BIN_BLOCKS = 20  # a long mix gets more bins, so enough of them are in its tail
 
 LEVEL_HOP_SECONDS = 0.01
 LEVEL_WINDOW_HOPS = 5
@@ -186,13 +187,15 @@ class LevelMeter:
         duration = count * HEARD_BLOCK_SECONDS
         if duration < MIN_HEARD_SECONDS:
             return None
-        levels = np.asarray(self._levels, dtype=np.float64)
-        if gain_at is not None:
-            levels -= [gain_at(index * HEARD_BLOCK_SECONDS) for index in range(count)]
         # mean power per bin, in the bins of a stored curve
+        levels = np.asarray(self._levels, dtype=np.float64)
         total = np.concatenate([[0.0], np.cumsum(10.0 ** (levels / 10.0))])
-        edges = np.linspace(0, count, STORED_BINS + 1)
+        edges = np.linspace(0, count, max(STORED_BINS, count // HEARD_BIN_BLOCKS) + 1)
         power = np.diff(np.interp(edges, np.arange(count + 1), total)) / np.diff(edges)
+        if gain_at is not None:
+            centers = (edges[:-1] + edges[1:]) / 2 * HEARD_BLOCK_SECONDS
+            gains = np.array([gain_at(center) for center in centers.tolist()])
+            power = np.maximum(power, 0.0) / 10.0 ** (gains / 10.0)
         return AudioAnalysisData(duration=duration, rms_energy=np.sqrt(power).tolist())
 
 

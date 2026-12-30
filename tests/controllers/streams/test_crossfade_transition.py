@@ -19,6 +19,7 @@ from music_assistant_models.player_queue import PlayerQueue
 
 from music_assistant.controllers.player_queues.state import PlayerQueueData
 from music_assistant.controllers.streams import audio as audio_module
+from music_assistant.controllers.streams.audio import CrossfadeHandover
 from music_assistant.controllers.streams.item_gain import ItemGain
 from music_assistant.controllers.streams.smart_fades.fades import StandardCrossFade
 from tests.common import bare_queue_controller
@@ -882,3 +883,32 @@ async def test_item_stream_measures_the_usual_level_for_radio_transitions(
     assert (heard is not None) is radio_transitions
     if heard:
         assert heard.rms_energy == pytest.approx([4112 / 32768] * 1800, abs=0.001)
+
+
+async def test_item_stream_takes_the_gain_from_where_the_mix_before_it_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An item that was faded in is metered from the first second the mix did not play."""
+    first, second = flow_queue_item("item-1", "One", 60), flow_queue_item("item-2", "Two", 60)
+    audio, mass = voice_over_item_audio(monkeypatch, next_item=second, load_next=[second])
+    mass.streams.radio_transitions = True
+    install_item_streams(monkeypatch, audio)
+    audio._crossfade_handover["queue-1"] = CrossfadeHandover(
+        stream=None,
+        fade_in_media_duration=30.0,
+        pcm_format=TEST_PCM_FORMAT,
+        queue_item_id=first.queue_item_id,
+        session_id="session-1",
+        elapsed_time_offset=2.0,
+    )
+    positions: list[float] = []
+
+    def gain_at(position: float) -> float:
+        positions.append(position)
+        return 0.0
+
+    monkeypatch.setattr(audio.item_gains, "get", lambda _: SimpleNamespace(gain_at=gain_at))
+
+    await _drain(open_item_stream(audio, first, CrossfadeMode.SMART_CROSSFADE))
+
+    assert min(positions) == pytest.approx(30.0, abs=0.1)

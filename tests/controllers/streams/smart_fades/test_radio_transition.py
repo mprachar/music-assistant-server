@@ -252,6 +252,18 @@ def test_usual_level_needs_enough_of_the_track() -> None:
     assert heard.rms_energy == pytest.approx([0.1] * 1800, abs=0.001)
 
 
+def test_a_mix_of_hours_has_a_usual_level_too() -> None:
+    """The tail of a very long item is still compared with enough points of its curve."""
+    minute = _pcm([(0, -10), (60, -10)], 60)
+    meter = LevelMeter(PCM_FORMAT)
+    for _ in range(150):
+        meter.add(minute)
+    tail = _pcm([(0, -10), (42, -10), (42.01, -90), (45, -90)], 45)
+    meter.add(tail)
+
+    assert _plan(tail, meter.heard(lambda _: 0.0)).start == pytest.approx(42.0, abs=0.1)
+
+
 @pytest.mark.parametrize("quiet_seconds", [20, 100])
 def test_change_of_the_playback_gain_is_not_a_change_of_the_track(quiet_seconds: int) -> None:
     """A track that starts too quiet and is corrected ends like one with the right gain."""
@@ -544,7 +556,7 @@ def _analysis(levels: Levels) -> AudioAnalysisData:
     return AudioAnalysisData(duration=TRACK_SECONDS, rms_energy=curve.tolist())
 
 
-def _plan(tail: bytes, heard: AudioAnalysisData) -> Handover:
+def _plan(tail: bytes, heard: AudioAnalysisData | None) -> Handover:
     """Plan the handover of a track without an analysis."""
     return plan_handover(tail, PCM_FORMAT, None, heard)
 
