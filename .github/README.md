@@ -12,19 +12,19 @@ Each video plays the same change between two songs three times: with the standar
 
 **I Believe in Miracles into Stay.** The first song stops hard.
 
-[VIDEO 1]
+https://github.com/user-attachments/assets/5c20a8fc-5fbd-4621-827b-2cb181251022
 
 **Bohemian Rhapsody into Blitzkrieg Bop.** The first song ends on a quiet last hit.
 
-[VIDEO 2]
+https://github.com/user-attachments/assets/a3b75a71-9399-41d2-8a18-a3808a286db2
 
 **Every Little Thing She Does Is Magic into Blitzkrieg Bop.** The singer is still going while the recording fades out.
 
-[VIDEO 3]
+https://github.com/user-attachments/assets/2ba7d003-00e8-4da3-bda9-e867c1822509
 
 **Tainted Love into Where the Streets Have No Name.** A recorded fade-out goes into a long quiet intro.
 
-[VIDEO 4]
+https://github.com/user-attachments/assets/b94e95fa-dd20-4af3-b8e0-0a02e526aa8e
 
 ## What it does at the end of a song
 
