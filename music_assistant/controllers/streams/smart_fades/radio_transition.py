@@ -450,6 +450,8 @@ def plan_handover(
                 curve.last_time_above(usual - WORD_END_DROP_DB), start + MAX_WORD_SECONDS
             )
         start = max(start, min(word_end, faded))
+    # a fade-out that is over too soon to be left early; the silence after a stop is no fade
+    fades_out = fades_out or (not stops and _is_fade_out(curve, usual, drop, end))
     fade_duration = min(max(end - start, MIN_FADE_SECONDS), MAX_FADE_SECONDS)
     return Handover(start, fade_duration, stops=stops, fades_out=fades_out)
 

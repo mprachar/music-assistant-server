@@ -445,6 +445,33 @@ async def test_mixer_renders_the_plan(levels: Levels) -> None:
     assert len(mixed) / PCM_FORMAT.pcm_sample_size == pytest.approx(planned, abs=0.01)
 
 
+@pytest.mark.parametrize("db_per_second", [3.0, 3.75, 4.0, 4.25, 4.5, 6.0])
+async def test_near_silent_opening_plays_under_a_fade_out_of_any_speed(
+    db_per_second: float,
+) -> None:
+    """A fade-out that is over soon leaves no gap either."""
+    tail, heard = _track([(0, -10), (150, -10), (150 + 80 / db_per_second, -90), (180, -90)])
+    head = _pcm([(0, -45), (2, -45), (2.01, -10), (30, -10)], 30)
+    mixer = _mixer()
+
+    without = (await _build(mixer, tail, heard)).timing_info
+    timing = (await _build(mixer, tail, heard, head)).timing_info
+
+    lead = without.pre_crossfade_duration - timing.pre_crossfade_duration
+    assert lead == pytest.approx(2.0, abs=0.2)
+
+
+@pytest.mark.parametrize("stops_at", [168, 172])
+def test_silence_after_a_quiet_coda_does_not_make_it_a_fade_out(stops_at: float) -> None:
+    """The next track does not come in over a coda that is still playing."""
+    coda = [(stops_at - 12, -10), (stops_at - 11.99, -25), (stops_at, -25), (stops_at + 0.01, -90)]
+
+    handover = _plan(*_track([(0, -10), *coda, (180, -90)]))
+
+    assert not handover.stops
+    assert not handover.fades_out
+
+
 async def test_a_track_that_starts_right_away_starts_after_a_fade_out() -> None:
     """The short margin before its first note does not bring it in earlier."""
     tail, heard = _track(SHORT_FADE_OUT)
